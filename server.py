@@ -3,9 +3,12 @@ import json
 import os
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Annotated, Any, Dict, List, Optional
+from defusedxml.common import DefusedXmlException
 from defusedxml import ElementTree as ET
 from xml.etree.ElementTree import Element
 from uuid import UUID
@@ -108,6 +111,8 @@ def inicializar_banco() -> None:
     colunas_nfe = [col[1] for col in cursor.fetchall()]
     if "usuario_id" not in colunas_nfe:
         cursor.execute("ALTER TABLE historico_nfe ADD COLUMN usuario_id INTEGER")
+    if "configuracao_precificacao" not in colunas_nfe:
+        cursor.execute("ALTER TABLE historico_nfe ADD COLUMN configuracao_precificacao TEXT")
 
     # Tabela estoque_produtos
     cursor.execute("""
@@ -439,12 +444,19 @@ class AlterarSenhaRequest(BaseModel):
     nova_senha: str = Field(..., min_length=10, max_length=128)
 
 
-class CalculoRequest(BaseModel):
-    produtos: List[Dict[str, Any]]
+class ParametrosPrecificacao(BaseModel):
     markup: float = Field(..., ge=0.0, le=5000.0)
     custo_adicional_unitario: float = Field(0.0, ge=0.0, le=1000000.0)
     impostos_selecionados: List[str]
     unidades_por_embalagem: Dict[str, float]
+
+
+class CalculoRequest(ParametrosPrecificacao):
+    produtos: List[Dict[str, Any]]
+
+
+class AjustesNotaRequest(ParametrosPrecificacao):
+    unidades_por_embalagem: Dict[str, Annotated[float, Field(gt=0, allow_inf_nan=False)]]
 
 
 class EstoqueItemRequest(BaseModel):
@@ -847,6 +859,10 @@ async def finish_xml_upload(
 
 @app.post("/api/nfe/calculate")
 def recalculate(req: CalculoRequest, current_user: Dict[str, Any] = Depends(security.get_current_user)):
+    return calcular_precificacao(req)
+
+
+def calcular_precificacao(req: CalculoRequest):
     produtos_calculados = []
     fator_markup = 1 + (req.markup / 100)
 
@@ -935,11 +951,157 @@ def get_history(current_user: Dict[str, Any] = Depends(security.get_current_user
                valor_total, arquivo_original, arquivo_salvo, data_importacao, usuario_id
         FROM historico_nfe 
         WHERE usuario_id = ? 
-        ORDER BY data_importacao DESC
+        ORDER BY substr(data_importacao, 7, 4) DESC, substr(data_importacao, 4, 2) DESC,
+                 substr(data_importacao, 1, 2) DESC, substr(data_importacao, 12) DESC
     """, (current_user["id"],))
     notas = [dict(r) for r in cursor.fetchall()]
     conn.close()
     return {"notas": notas}
+
+
+def obter_nota_historico(conn, chave_acesso: str, usuario_id: int) -> Dict[str, Any]:
+    coluna_xml = ", xml_original" if security.USE_POSTGRES else ""
+    linha = conn.execute(
+        f"""SELECT chave_acesso, numero, serie, data_emissao, fornecedor, cnpj_emit,
+                   valor_total, arquivo_original, arquivo_salvo, data_importacao,
+                   configuracao_precificacao{coluna_xml}
+            FROM historico_nfe WHERE usuario_id = ? AND chave_acesso = ?""",
+        (usuario_id, chave_acesso),
+    ).fetchone()
+    if linha is None:
+        raise HTTPException(status_code=404, detail="Nota fiscal não encontrada no seu histórico.")
+    return dict(linha)
+
+
+def ler_xml_historico(nota: Dict[str, Any]) -> bytes:
+    if security.USE_POSTGRES:
+        return nota["xml_original"] or b""
+
+    arquivo_salvo = nota["arquivo_salvo"]
+    if not arquivo_salvo or not re.fullmatch(r"[a-zA-Z0-9_.-]+\.xml", arquivo_salvo, re.IGNORECASE):
+        return b""
+    pasta = Path(PASTA_XMLS_PROCESSADOS).resolve()
+    caminho = (pasta / arquivo_salvo).resolve()
+    if caminho.parent != pasta:
+        return b""
+    with caminho.open("rb") as arquivo:
+        return arquivo.read(security.MAX_UPLOAD_BYTES + 1)
+
+
+def carregar_itens_historico(nota: Dict[str, Any]) -> List[Dict[str, Any]]:
+    try:
+        conteudo = ler_xml_historico(nota)
+        if not conteudo or len(conteudo) > security.MAX_UPLOAD_BYTES:
+            return []
+        root = ET.fromstring(conteudo, forbid_dtd=True)
+        if obter_chave_acesso(root) != nota["chave_acesso"]:
+            return []
+        produtos = localizar_produtos(root, [])
+    except (OSError, RuntimeError, ET.ParseError, DefusedXmlException, ValueError, ArithmeticError):
+        return []
+
+    for indice, produto in enumerate(produtos, start=1):
+        produto.update(
+            id=f"{nota['chave_acesso']}:{indice}",
+            arquivo_xml=nota["arquivo_original"] or nota["arquivo_salvo"] or "",
+            chave_acesso=nota["chave_acesso"],
+            numero_nota=nota["numero"],
+            fornecedor=nota["fornecedor"],
+        )
+    return produtos
+
+
+def carregar_ajustes_historico(conn, nota, produtos, usuario) -> AjustesNotaRequest:
+    if nota["configuracao_precificacao"]:
+        return AjustesNotaRequest.model_validate_json(nota["configuracao_precificacao"])
+
+    # A versão Streamlit guardava as unidades pelo código do produto e nome do XML.
+    if not security.USE_POSTGRES and not nota["arquivo_salvo"].startswith("u"):
+        existe_config_legada = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'configuracoes_nota'"
+        ).fetchone()
+        if existe_config_legada:
+            config_legada = conn.execute(
+                "SELECT * FROM configuracoes_nota WHERE chave_acesso = ?", (nota["chave_acesso"],)
+            ).fetchone()
+            if config_legada:
+                unidades_legadas = json.loads(config_legada["unidades_por_embalagem"])
+                unidades = {}
+                for produto in produtos:
+                    chave_legada = f"{produto['codigo']}_{nota['arquivo_salvo']}"
+                    valor = unidades_legadas.get(chave_legada, 1)
+                    unidades[produto["id"]] = valor if valor > 0 else 1
+                return AjustesNotaRequest(
+                    markup=config_legada["markup"],
+                    custo_adicional_unitario=config_legada["custo_adicional"],
+                    impostos_selecionados=json.loads(config_legada["impostos"]),
+                    unidades_por_embalagem=unidades,
+                )
+
+    return AjustesNotaRequest(
+        markup=usuario["markup_padrao"],
+        custo_adicional_unitario=usuario["custo_adicional_padrao"],
+        impostos_selecionados=json.loads(usuario["impostos_padrao"] or "[]"),
+        unidades_por_embalagem={},
+    )
+
+
+@app.get("/api/nfe/history/{chave_acesso}")
+def get_invoice_details(
+    chave_acesso: str,
+    current_user: Dict[str, Any] = Depends(security.get_current_user),
+):
+    with closing(security.get_db_connection(DB_PATH)) as conn:
+        nota = obter_nota_historico(conn, chave_acesso, current_user["id"])
+        produtos = carregar_itens_historico(nota)
+        ajustes = carregar_ajustes_historico(conn, nota, produtos, current_user) if produtos else None
+
+    nota.pop("configuracao_precificacao")
+    nota.pop("arquivo_salvo")
+    nota.pop("xml_original", None)
+    if ajustes is None:
+        return {
+            "nota": nota,
+            "aviso": "O XML salvo não está disponível para carregar os produtos desta nota.",
+        }
+
+    calculo = calcular_precificacao(CalculoRequest(produtos=produtos, **ajustes.model_dump()))
+    return {"nota": nota, "configuracao": ajustes, **calculo}
+
+
+@app.put("/api/nfe/history/{chave_acesso}/pricing")
+def save_invoice_pricing(
+    chave_acesso: str,
+    req: AjustesNotaRequest,
+    request: Request,
+    current_user: Dict[str, Any] = Depends(security.get_current_user),
+):
+    usuario_id = current_user["id"]
+    with closing(security.get_db_connection(DB_PATH)) as conn:
+        nota = obter_nota_historico(conn, chave_acesso, usuario_id)
+        produtos = carregar_itens_historico(nota)
+        if not produtos:
+            raise HTTPException(status_code=409, detail="O XML salvo da nota não está disponível.")
+        if set(req.unidades_por_embalagem).difference(produto["id"] for produto in produtos):
+            raise HTTPException(status_code=422, detail="Há ajustes de embalagem para itens que não pertencem à nota.")
+
+        resultado = conn.execute(
+            """UPDATE historico_nfe SET configuracao_precificacao = ?
+               WHERE usuario_id = ? AND chave_acesso = ?""",
+            (req.model_dump_json(), usuario_id, chave_acesso),
+        )
+        if resultado.rowcount != 1:
+            raise HTTPException(status_code=409, detail="A nota mudou. Abra-a novamente para salvar os ajustes.")
+        conn.commit()
+
+    registrar_auditoria(
+        usuario_id,
+        current_user["nome"],
+        "EDICAO_NFE",
+        f"Ajustes de precificação salvos para a NF-e Nº {nota['numero']}.",
+        request.client.host if request.client else "127.0.0.1",
+    )
+    return {"message": "Ajustes de precificação salvos nesta nota."}
 
 
 @app.post("/api/nfe/export-csv")

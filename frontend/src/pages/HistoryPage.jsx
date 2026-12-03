@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { FileText, Search, Building2, DollarSign } from 'lucide-react';
+import { ArrowRight, FileText, Search, Building2, DollarSign } from 'lucide-react';
 import { getInvoiceHistory } from '../services/api';
+import InvoiceDetailsPage from './InvoiceDetailsPage';
 
 export default function HistoryPage({ user, showToast }) {
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [selectedNote, setSelectedNote] = useState(null);
 
   const loadHistory = useCallback(async () => {
     try {
@@ -39,6 +41,16 @@ export default function HistoryPage({ user, showToast }) {
 
   const totalValor = invoices.reduce((acc, inv) => acc + (inv.valor_total || 0), 0);
   const uniqueSuppliers = new Set(invoices.map((inv) => inv.fornecedor)).size;
+
+  if (selectedNote) {
+    return (
+      <InvoiceDetailsPage
+        accessKey={selectedNote}
+        onBack={() => setSelectedNote(null)}
+        showToast={showToast}
+      />
+    );
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -140,6 +152,14 @@ export default function HistoryPage({ user, showToast }) {
                       <div className="text-[11px] text-slate-400 dark:text-zinc-500 font-mono">
                         Série {inv.serie || '1'}
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNote(inv.chave_acesso)}
+                        aria-label={`Abrir nota nº ${inv.numero || 'S/N'}`}
+                        className="mt-1.5 inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-brand-50 px-2 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100 focus-visible:outline focus-visible:outline-brand-500 dark:bg-brand-500/10 dark:text-brand-300 dark:hover:bg-brand-500/20"
+                      >
+                        Abrir nota <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      </button>
                     </td>
                     <td className="py-3.5 px-4 max-w-xs">
                       <div className="font-bold text-slate-800 dark:text-zinc-100 truncate">{inv.fornecedor}</div>

@@ -207,6 +207,7 @@ export default function ProductTable({
                     <td className="py-3 px-4 text-center bg-brand-50/30 dark:bg-brand-950/20">
                       <input
                         type="number"
+                        aria-label={`Unidades por embalagem de ${p.produto} (${p.codigo})`}
                         min="1"
                         step="1"
                         value={currentUnidade}

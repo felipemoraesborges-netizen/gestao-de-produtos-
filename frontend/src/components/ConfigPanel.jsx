@@ -23,6 +23,8 @@ export default function ConfigPanel({
   setSelectedTaxes,
   onSaveAsDefault,
   isSavingDefault,
+  saveLabel = 'Salvar como meu Padrão',
+  markupMax = 300,
 }) {
   const toggleTax = (tax) => {
     if (selectedTaxes.includes(tax)) {
@@ -51,7 +53,7 @@ export default function ConfigPanel({
           className="flex items-center gap-2 text-xs font-bold text-brand-700 dark:text-brand-300 bg-brand-50 dark:bg-brand-500/10 hover:bg-brand-100 dark:hover:bg-brand-500/20 border border-brand-200 dark:border-brand-500/30 px-3.5 py-2 rounded-xl transition-all disabled:opacity-50 self-start sm:self-auto btn-press"
         >
           <BookmarkCheck className="w-4 h-4 text-brand-600 dark:text-brand-400" />
-          {isSavingDefault ? 'Salvando...' : 'Salvar como meu Padrão'}
+          {isSavingDefault ? 'Salvando...' : saveLabel}
         </button>
       </div>
 
@@ -76,8 +78,9 @@ export default function ConfigPanel({
           </div>
           <input
             type="range"
+            aria-label="Markup sobre o custo (%)"
             min="0"
-            max="300"
+            max={markupMax}
             step="1"
             value={markup}
             onChange={(e) => setMarkup(parseFloat(e.target.value) || 0)}
@@ -120,6 +123,7 @@ export default function ConfigPanel({
             </span>
             <input
               type="number"
+              aria-label="Custo adicional por unidade (R$)"
               min="0"
               step="0.05"
               value={custoAdicional}
@@ -156,6 +160,7 @@ export default function ConfigPanel({
                   key={tax}
                   onClick={() => toggleTax(tax)}
                   type="button"
+                  aria-pressed={isSelected}
                   title={descricao}
                   className={`text-xs font-bold px-2.5 py-1 rounded-lg border transition-all duration-150 flex items-center gap-1 btn-press ${
                     isSelected

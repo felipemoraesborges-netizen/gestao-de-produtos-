@@ -16,6 +16,9 @@ import sys
 import os
 import time
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import jwt
 from fastapi.testclient import TestClient
 
@@ -23,7 +26,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import security
-from server import app
+from server import app, carregar_itens_historico
 import auth
 
 client = TestClient(app)
@@ -280,6 +283,76 @@ class SecurityTestSuite(unittest.TestCase):
         self.assertEqual(res.headers.get("X-Frame-Options"), "DENY")
         self.assertIn("Content-Security-Policy", res.headers)
         self.assertIn("Referrer-Policy", res.headers)
+
+    def test_16_reabrir_e_salvar_precificacao_de_nota_importada(self):
+        chave = str(time.time_ns()).zfill(44)
+        xml = f"""<NFe><infNFe Id="NFe{chave}">
+            <ide><nNF>101</nNF><serie>1</serie><dEmi>2026-11-25</dEmi></ide>
+            <emit><xNome>Fornecedor de teste</xNome></emit>
+            <det nItem="1"><prod><cProd>SKU</cProd><xProd>Caixa A</xProd><qCom>2</qCom><vProd>80</vProd></prod></det>
+            <det nItem="2"><prod><cProd>SKU</cProd><xProd>Caixa B</xProd><qCom>1</qCom><vProd>20</vProd></prod></det>
+            <total><ICMSTot><vNF>100</vNF></ICMSTot></total>
+        </infNFe></NFe>""".encode()
+        owner = {"Authorization": f"Bearer {self.token_a}"}
+        other_user = {"Authorization": f"Bearer {self.token_b}"}
+        url = f"/api/nfe/history/{chave}"
+
+        with TemporaryDirectory() as pasta, patch("server.PASTA_XMLS_PROCESSADOS", pasta):
+            imported = client.post(
+                "/api/nfe/upload", headers=owner, files={"files": ("nota.xml", xml, "application/xml")}
+            )
+            self.assertEqual(imported.status_code, 200, imported.text)
+            nome_salvo = imported.json()["novas_notas"][0]["arquivo_salvo"]
+            original = Path(pasta) / nome_salvo
+
+            detail = client.get(url, headers=owner)
+            self.assertEqual(detail.status_code, 200, detail.text)
+            nota = detail.json()
+            self.assertEqual(nota["nota"]["numero"], "101")
+            item_a, item_b = nota["produtos"]
+            self.assertNotEqual(item_a["id"], item_b["id"])
+            ajustes = {
+                "markup": 50,
+                "custo_adicional_unitario": 1,
+                "impostos_selecionados": [],
+                "unidades_por_embalagem": {item_a["id"]: 4, item_b["id"]: 2},
+            }
+            self.assertEqual(client.get(url, headers=other_user).status_code, 404)
+            self.assertEqual(client.put(f"{url}/pricing", headers=other_user, json=ajustes).status_code, 404)
+
+            saved = client.put(f"{url}/pricing", headers=owner, json=ajustes)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            reopened = client.get(url, headers=owner).json()
+            self.assertEqual(reopened["configuracao"], ajustes)
+            self.assertEqual(reopened["produtos"][0]["quantidade_real"], 8)
+            self.assertEqual(reopened["produtos"][0]["preco_revenda_unitario"], 16.5)
+            self.assertEqual(reopened["nota"]["valor_total"], 100)
+            self.assertEqual(original.read_bytes(), xml)
+            original.unlink()
+
+            missing_xml = client.get(url, headers=owner)
+            self.assertEqual(missing_xml.status_code, 200)
+            self.assertIn("aviso", missing_xml.json())
+            self.assertEqual(missing_xml.json()["nota"]["numero"], "101")
+
+    def test_17_carrega_produtos_do_xml_guardado_no_postgres(self):
+        chave = "1" * 44
+        xml = f"""<NFe><infNFe Id="NFe{chave}"><det nItem="1">
+            <prod><cProd>SUP-1</cProd><xProd>Caixa</xProd><qCom>2</qCom><vProd>30</vProd></prod>
+        </det></infNFe></NFe>""".encode()
+        nota = {
+            "chave_acesso": chave,
+            "xml_original": xml,
+            "arquivo_original": "nota.xml",
+            "arquivo_salvo": None,
+            "numero": "101",
+            "fornecedor": "Fornecedor de teste",
+        }
+        with patch("server.security.USE_POSTGRES", True):
+            produtos = carregar_itens_historico(nota)
+        self.assertEqual(len(produtos), 1)
+        self.assertEqual(produtos[0]["codigo"], "SUP-1")
+        self.assertEqual(produtos[0]["id"], f"{chave}:1")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

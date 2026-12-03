@@ -55,6 +55,7 @@ export async function authFetch(url, options = {}) {
           window.dispatchEvent(new CustomEvent('auth:expired'));
         }
       } catch (err) {
+        if (options.signal?.aborted) throw err;
         clearTokens();
         window.dispatchEvent(new CustomEvent('auth:expired'));
       }
@@ -215,11 +216,12 @@ export async function uploadXmlFiles(files, userId, selectedTaxes) {
   return data;
 }
 
-export async function calculateMetrics(calculationData) {
+export async function calculateMetrics(calculationData, signal) {
   const res = await authFetch(`${API_BASE}/nfe/calculate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(calculationData),
+    signal,
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || 'Erro ao calcular métricas');
@@ -231,6 +233,26 @@ export async function getInvoiceHistory(userId) {
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || 'Erro ao carregar histórico');
   return data.notas;
+}
+
+export async function getInvoiceDetails(accessKey, signal) {
+  const res = await authFetch(`${API_BASE}/nfe/history/${encodeURIComponent(accessKey)}`, { signal });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || 'Erro ao abrir a nota fiscal.');
+  return data;
+}
+
+export async function saveInvoicePricing(accessKey, pricing) {
+  const res = await authFetch(`${API_BASE}/nfe/history/${encodeURIComponent(accessKey)}/pricing`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(pricing),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === 'string' ? data.detail : 'Confira os valores de precificação e tente novamente.');
+  }
+  return data;
 }
 
 export async function downloadCalculatedCsv(produtos) {
