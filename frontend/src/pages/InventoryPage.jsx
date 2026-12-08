@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Boxes,
   Plus,
@@ -18,6 +18,7 @@ import {
   TrendingUp,
   Building2,
   FileSpreadsheet,
+  ShoppingCart,
 } from 'lucide-react';
 import ConfirmModal from '../components/ConfirmModal';
 import {
@@ -26,9 +27,14 @@ import {
   deleteEstoqueItem,
   movimentarEstoque,
   getMovimentacoesEstoque,
+  registrarVenda,
 } from '../services/api';
+import { card, campo, primario, secundario, textoSecundario, formatarData } from './lojaUi';
 
-export default function InventoryPage({ user, showToast, onNavigateToReports }) {
+export default function InventoryPage({ perfil, showToast, onNavigateToReports }) {
+  const admin = perfil === 'administrador';
+  const podeMovimentar = admin || perfil === 'estoquista';
+  const podeVender = admin || perfil === 'vendedor';
   const [loading, setLoading] = useState(true);
   const [produtos, setProdutos] = useState([]);
   const [resumo, setResumo] = useState(null);
@@ -45,7 +51,7 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
     codigo: '',
     produto: '',
     unidade: 'UN',
-    quantidade_atual: 0,
+    quantidade_atual: '',
     estoque_minimo: 5,
     custo_unitario: 0,
     preco_venda: 0,
@@ -66,24 +72,67 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
   const [selectedProductForHistory, setSelectedProductForHistory] = useState(null);
   const [movimentacoes, setMovimentacoes] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [venda, setVenda] = useState(null);
+  const [qtdVenda, setQtdVenda] = useState('1');
+  const [salvandoVenda, setSalvandoVenda] = useState(false);
+  const consulta = useRef(null);
 
   // Carregar dados de estoque
-  const fetchEstoque = useCallback(async () => {
+  const fetchEstoque = useCallback(async (mostrarCarregamento = true) => {
+    consulta.current?.abort();
+    const controller = new AbortController();
+    consulta.current = controller;
     try {
-      setLoading(true);
-      const data = await getEstoque(user?.id, filtroStatus, busca);
+      if (mostrarCarregamento) setLoading(true);
+      const data = await getEstoque(filtroStatus, busca, controller.signal);
+      if (controller.signal.aborted) return;
       setProdutos(data.produtos || []);
       setResumo(data.resumo || null);
     } catch (err) {
+      if (controller.signal.aborted) return;
+      setProdutos([]);
+      setResumo(null);
       showToast(err.message, 'error');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [user?.id, filtroStatus, busca, showToast]);
+  }, [filtroStatus, busca, showToast]);
 
   useEffect(() => {
     fetchEstoque();
+    const atualizar = () => fetchEstoque(false);
+    const timer = window.setInterval(atualizar, 15000);
+    window.addEventListener('focus', atualizar);
+    return () => {
+      consulta.current?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', atualizar);
+    };
   }, [fetchEstoque]);
+
+  function abrirVenda(item) {
+    setVenda({ produto: item, chave: window.crypto.randomUUID() });
+    setQtdVenda('1');
+  }
+
+  async function confirmarVenda(evento) {
+    evento.preventDefault();
+    if (salvandoVenda || !venda || !(Number(qtdVenda) > 0)) return;
+    setSalvandoVenda(true);
+    try {
+      const resposta = await registrarVenda({
+        produto_id: venda.produto.id, quantidade: Number(qtdVenda), chave_confirmacao: venda.chave,
+      });
+      showToast(`${resposta.message} Venda #${resposta.id}`, 'success');
+      setVenda(null);
+      fetchEstoque();
+    } catch (error) {
+      showToast(error.message, 'error');
+      fetchEstoque();
+    } finally {
+      setSalvandoVenda(false);
+    }
+  }
 
   // Abertura do Modal de Cadastro / Edição
   const handleOpenNewItemModal = () => {
@@ -92,7 +141,7 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
       codigo: '',
       produto: '',
       unidade: 'UN',
-      quantidade_atual: 0,
+      quantidade_atual: '',
       estoque_minimo: 5,
       custo_unitario: 0,
       preco_venda: 0,
@@ -130,14 +179,13 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
         codigo: itemForm.codigo.trim(),
         produto: itemForm.produto.trim(),
         unidade: itemForm.unidade.trim() || 'UN',
-        quantidade_atual: parseFloat(itemForm.quantidade_atual) || 0,
+        quantidade_atual: editingItem || itemForm.quantidade_atual === ''
+          ? undefined : Number(itemForm.quantidade_atual),
         estoque_minimo: parseFloat(itemForm.estoque_minimo) || 0,
         custo_unitario: parseFloat(itemForm.custo_unitario) || 0,
         preco_venda: parseFloat(itemForm.preco_venda) || 0,
         fornecedor_ultimo: itemForm.fornecedor_ultimo.trim(),
         categoria: itemForm.categoria.trim() || 'Geral',
-        usuario_id: user?.id,
-        usuario_nome: user?.nome,
       });
       showToast(
         editingItem
@@ -156,7 +204,7 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
     if (!deleteConfirmItem) return;
     try {
       setIsDeleting(true);
-      await deleteEstoqueItem(deleteConfirmItem.id, user?.id, user?.nome);
+      await deleteEstoqueItem(deleteConfirmItem.id);
       showToast('Produto excluído com sucesso do estoque!', 'success');
       setDeleteConfirmItem(null);
       fetchEstoque();
@@ -183,7 +231,8 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
     e.preventDefault();
     if (!selectedProductForMov) return;
     const qtd = parseFloat(movForm.quantidade);
-    if (isNaN(qtd) || (qtd <= 0 && movForm.tipo !== 'AJUSTE')) {
+    const novoSaldo = ['AJUSTE', 'CONFERENCIA'].includes(movForm.tipo);
+    if (!Number.isFinite(qtd) || qtd < 0 || (qtd === 0 && !novoSaldo)) {
       showToast('Informe uma quantidade válida para a movimentação!', 'error');
       return;
     }
@@ -192,10 +241,8 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
         produto_id: selectedProductForMov.id,
         tipo: movForm.tipo,
         quantidade: qtd,
-        motivo: movForm.motivo.trim() || 'Movimentação manual',
+        motivo: movForm.motivo.trim(),
         documento_ref: movForm.documento_ref.trim(),
-        usuario_id: user?.id,
-        usuario_nome: user?.nome,
       });
       showToast(`Movimentação de ${movForm.tipo} realizada com sucesso!`, 'success');
       setMovModalOpen(false);
@@ -211,7 +258,7 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
     setHistoryModalOpen(true);
     setLoadingHistory(true);
     try {
-      const data = await getMovimentacoesEstoque(user?.id, item.id);
+      const data = await getMovimentacoesEstoque(item.id);
       setMovimentacoes(data || []);
     } catch (err) {
       showToast(err.message, 'error');
@@ -254,18 +301,13 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-extrabold text-slate-800">
-              📦 Gestão de Estoque & Controle
+              Estoque
             </h1>
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-brand-100 text-brand-700 border border-brand-200">
-              Tempo Real
-            </span>
           </div>
-          <p className="text-sm text-slate-500 mt-1">
-            Controle de inventário, alertas de reposição mínima, histórico de entradas/saídas e valorização patrimonial.
-          </p>
         </div>
 
         <div className="flex items-center gap-3">
+          <button type="button" onClick={() => fetchEstoque(false)} className={secundario}>Atualizar saldo</button>
           {onNavigateToReports && (
             <button
               onClick={onNavigateToReports}
@@ -276,13 +318,13 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
             </button>
           )}
 
-          <button
+          {admin && <button
             onClick={handleOpenNewItemModal}
             className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold shadow-lg shadow-brand-500/20 hover:shadow-brand-500/30 transition-all"
           >
             <Plus className="w-4 h-4" />
             Novo Produto
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -335,7 +377,7 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
             </p>
           </div>
 
-          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+          {admin && <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-500">Patrimônio (Custo)</span>
               <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center">
@@ -348,9 +390,9 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
             <p className="text-[11px] text-slate-400 mt-0.5">
               Capital imobilizado
             </p>
-          </div>
+          </div>}
 
-          <div className="bg-white rounded-2xl p-4 border border-emerald-100 bg-gradient-to-br from-white to-emerald-50/40 shadow-sm">
+          {admin && <div className="bg-white rounded-2xl p-4 border border-emerald-100 bg-gradient-to-br from-white to-emerald-50/40 shadow-sm">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-emerald-800">Projeção de Venda</span>
               <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-600 flex items-center justify-center">
@@ -363,7 +405,7 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
             <p className="text-[11px] text-emerald-600 font-medium mt-0.5">
               Margem média: {resumo.margem_media_pct}%
             </p>
-          </div>
+          </div>}
 
         </div>
       )}
@@ -490,9 +532,9 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
             <p className="text-xs text-slate-500 max-w-sm mx-auto mt-1">
               {busca || filtroStatus !== 'todos'
                 ? 'Nenhum resultado corresponde aos filtros aplicados.'
-                : 'Seu estoque ainda está vazio. Cadastre mercadorias manualmente ou importe XMLs de NF-e na aba de Precificação!'}
+                : 'A loja ainda não tem produtos cadastrados.'}
             </p>
-            {(!busca && filtroStatus === 'todos') && (
+            {admin && !busca && filtroStatus === 'todos' && (
               <button
                 onClick={handleOpenNewItemModal}
                 className="mt-4 inline-flex items-center gap-2 px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-xs font-bold transition-all shadow"
@@ -513,10 +555,10 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
                   <th className="py-3 px-4 text-center">Unidade</th>
                   <th className="py-3 px-4 text-right">Estoque Atual</th>
                   <th className="py-3 px-4 text-right">Mínimo</th>
-                  <th className="py-3 px-4 text-right">Custo Unit.</th>
-                  <th className="py-3 px-4 text-right">Preço Venda</th>
-                  <th className="py-3 px-4 text-right">Margem</th>
-                  <th className="py-3 px-4 text-right">Total Investido</th>
+                  {admin && <th className="py-3 px-4 text-right">Custo Unit.</th>}
+                  {podeVender && <th className="py-3 px-4 text-right">Preço Venda</th>}
+                  {admin && <th className="py-3 px-4 text-right">Margem</th>}
+                  {admin && <th className="py-3 px-4 text-right">Total Investido</th>}
                   <th className="py-3 px-4 text-center">Ações</th>
                 </tr>
               </thead>
@@ -560,19 +602,19 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
                             : 'text-slate-800'
                         }`}
                       >
-                        {item.quantidade_atual.toLocaleString('pt-BR')}
+                        {(item.quantidade_atual ?? 0).toLocaleString('pt-BR')}
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right text-slate-500 font-semibold whitespace-nowrap">
-                      {item.estoque_minimo.toLocaleString('pt-BR')}
+                      {(item.estoque_minimo ?? 0).toLocaleString('pt-BR')}
                     </td>
-                    <td className="py-3 px-4 text-right font-medium text-slate-600 whitespace-nowrap">
-                      R$ {item.custo_unitario.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                    </td>
-                    <td className="py-3 px-4 text-right font-bold text-slate-800 whitespace-nowrap">
-                      R$ {item.preco_venda.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                    {admin && <td className="py-3 px-4 text-right font-medium text-slate-600 whitespace-nowrap">
+                      R$ {(item.custo_unitario ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                    </td>}
+                    {podeVender && <td className="py-3 px-4 text-right font-bold text-slate-800 whitespace-nowrap">
+                      R$ {(item.preco_venda ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                    </td>}
+                    {admin && <td className="py-3 px-4 text-right whitespace-nowrap">
                       <span
                         className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold ${
                           item.margem_lucro_pct >= 30
@@ -584,40 +626,46 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
                       >
                         {item.margem_lucro_pct}%
                       </span>
-                    </td>
-                    <td className="py-3 px-4 text-right font-bold text-slate-700 whitespace-nowrap">
+                    </td>}
+                    {admin && <td className="py-3 px-4 text-right font-bold text-slate-700 whitespace-nowrap">
                       R$ {item.valor_total_custo.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                    </td>
+                    </td>}
                     <td className="py-3 px-4 text-center whitespace-nowrap">
                       <div className="flex items-center justify-center gap-1">
-                        <button
+                        {podeVender && <button type="button" onClick={() => abrirVenda(item)}
+                          disabled={!item.quantidade_atual}
+                          className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-2 py-1.5 font-semibold text-brand-700 hover:bg-brand-100 disabled:opacity-50">
+                          <ShoppingCart className="w-3.5 h-3.5" /> Registrar venda
+                        </button>}
+                        {podeMovimentar && <button
                           onClick={() => handleOpenMovModal(item)}
-                          title="Registrar Movimentação (Entrada/Saída)"
-                          className="p-1.5 rounded-lg bg-brand-50 hover:bg-brand-100 text-brand-700 transition-colors"
+                          title="Movimentar estoque"
+                          className="inline-flex items-center gap-1 p-1.5 rounded-lg bg-brand-50 hover:bg-brand-100 text-brand-700 font-semibold"
                         >
                           <SlidersHorizontal className="w-3.5 h-3.5" />
-                        </button>
-                        <button
+                          Movimentar
+                        </button>}
+                        {podeMovimentar && <button
                           onClick={() => handleOpenHistory(item)}
                           title="Ver Histórico de Movimentações"
                           className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors"
                         >
                           <History className="w-3.5 h-3.5" />
-                        </button>
-                        <button
+                        </button>}
+                        {admin && <button
                           onClick={() => handleOpenEditModal(item)}
                           title="Editar Cadastro"
                           className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
+                        </button>}
+                        {admin && <button
                           onClick={() => setDeleteConfirmItem(item)}
                           title="Excluir Produto"
                           className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 transition-colors btn-press"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        </button>}
                       </div>
                     </td>
                   </tr>
@@ -627,6 +675,25 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
           </div>
         )}
       </div>
+
+      {venda && (
+        <div className="fixed inset-0 z-50 grid place-items-center p-4 bg-slate-950/60">
+          <form onSubmit={confirmarVenda} className={`${card} w-full max-w-md space-y-4`} role="dialog" aria-modal="true" aria-labelledby="venda-titulo">
+            <h2 id="venda-titulo" className="font-bold text-lg">Registrar venda</h2>
+            <p className="font-semibold">{venda.produto.produto}</p>
+            <p className={textoSecundario}>Disponível {venda.produto.quantidade_atual.toLocaleString('pt-BR')} {venda.produto.unidade}</p>
+            <label className="block space-y-2 text-sm font-semibold">
+              <span>Quantidade vendida</span>
+              <input className={campo} type="number" step="any" min="0" max="10000000" required
+                value={qtdVenda} onChange={(evento) => setQtdVenda(evento.target.value)} disabled={salvandoVenda} />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button disabled={salvandoVenda} type="button" className={secundario} onClick={() => setVenda(null)}>Voltar</button>
+              <button disabled={salvandoVenda || !(Number(qtdVenda) > 0)} className={primario}>Confirmar venda</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* MODAL 1: Cadastrar / Editar Produto */}
       {itemModalOpen && (
@@ -692,18 +759,20 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
                     placeholder="UN, CX, KG"
                   />
                 </div>
-                <div>
+                {!editingItem && <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Saldo {editingItem ? 'Atual' : 'Inicial'}
+                    Saldo inicial
                   </label>
                   <input
                     type="number"
                     step="any"
+                    min="0"
+                    placeholder="0"
                     value={itemForm.quantidade_atual}
                     onChange={(e) => setItemForm({ ...itemForm, quantidade_atual: e.target.value })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none font-bold"
                   />
-                </div>
+                </div>}
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
                     Estoque Mínimo
@@ -816,7 +885,7 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
 
             <form onSubmit={handleSaveMovimentacao} className="space-y-4">
               {/* Seleção do Tipo */}
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setMovForm({ ...movForm, tipo: 'ENTRADA' })}
@@ -829,7 +898,7 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
                   <ArrowUpRight className="w-3.5 h-3.5" />
                   Entrada (+)
                 </button>
-                <button
+                {admin && <button
                   type="button"
                   onClick={() => setMovForm({ ...movForm, tipo: 'SAIDA' })}
                   className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 ${
@@ -840,7 +909,7 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
                 >
                   <ArrowDownRight className="w-3.5 h-3.5" />
                   Saída (-)
-                </button>
+                </button>}
                 <button
                   type="button"
                   onClick={() => setMovForm({ ...movForm, tipo: 'AJUSTE' })}
@@ -851,18 +920,24 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
                   }`}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Balanço (=)
+                  Ajuste (=)
+                </button>
+                <button type="button" onClick={() => setMovForm({ ...movForm, tipo: 'CONFERENCIA', quantidade: selectedProductForMov.quantidade_atual })}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border ${movForm.tipo === 'CONFERENCIA'
+                    ? 'bg-indigo-600 text-white border-indigo-700' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'}`}>
+                  Conferência
                 </button>
               </div>
 
               {/* Quantidade */}
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  {movForm.tipo === 'AJUSTE' ? 'Novo Saldo Real:' : 'Quantidade a Movimentar:'}
+                  {['AJUSTE', 'CONFERENCIA'].includes(movForm.tipo) ? 'Quantidade contada' : 'Quantidade a movimentar'}
                 </label>
                 <input
                   type="number"
                   step="any"
+                  min="0"
                   required
                   value={movForm.quantidade}
                   onChange={(e) => setMovForm({ ...movForm, quantidade: e.target.value })}
@@ -907,6 +982,8 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
                 </label>
                 <input
                   type="text"
+                  required={movForm.tipo === 'AJUSTE' || (movForm.tipo === 'CONFERENCIA' && Number(movForm.quantidade) !== (selectedProductForMov.quantidade_atual ?? 0))}
+                  maxLength={200}
                   value={movForm.motivo}
                   onChange={(e) => setMovForm({ ...movForm, motivo: e.target.value })}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
@@ -1013,7 +1090,7 @@ export default function InventoryPage({ user, showToast, onNavigateToReports }) 
                         {m.quantidade_anterior} ➔ {m.quantidade_nova}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5">
-                        {m.data_hora}
+                        {formatarData(m.data_hora)}
                       </div>
                     </div>
                   </div>

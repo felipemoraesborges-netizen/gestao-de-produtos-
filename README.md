@@ -80,3 +80,13 @@ A Vercel compila o frontend e serve o FastAPI a partir da raiz do repositório. 
 5. Em um deploy de teste, confirme o cadastro e login, o envio de NF-e, a precificação, as movimentações de estoque e a exportação dos relatórios antes de promover para produção.
 
 A migração cria a estrutura no Supabase. Se houver registros em `banco_notas.db` ou arquivos em `xmls_processados/`, guarde uma cópia e migre esses dados à parte. As contas e notas locais permanecem na instalação que as criou.
+
+## Minha loja e equipe
+
+Em **Minha loja → Equipe e permissões**, o administrador cria um convite para o e-mail do funcionário e escolhe **Vendedor** ou **Estoquista**. O administrador compartilha o código exibido com o funcionário. Com seu próprio login, o funcionário abre **Convites recebidos** e informa o código para aceitar. O seletor **Loja em uso** permite voltar à loja pessoal ou escolher uma loja compartilhada.
+
+O vendedor confirma vendas na aba **Estoque** e consulta seus registros em **Vendas**. O estoquista registra entradas, conferências e ajustes em **Estoque**. O administrador consulta a autoria, o saldo anterior e o motivo de cada movimentação em **Auditoria**.
+
+Aplique a migração `20261208190257_equipe_permissoes.sql` antes de publicar a versão que usa equipes no Supabase. No SQLite, a atualização roda ao iniciar o FastAPI. Em ambos os bancos, cada conta existente continua administrando a própria loja e mantém os dados que já tinha.
+
+Para validar em SQLite, configure `DATABASE_PATH` para um arquivo temporário e execute `python -m unittest test_lojas test_security_suite`. Para repetir o fluxo da equipe no PostgreSQL, aplique as migrações a um banco descartável local, configure `DATABASE_URL` e `GESTAO_TESTAR_POSTGRES=1` e execute `python -m unittest test_lojas`.

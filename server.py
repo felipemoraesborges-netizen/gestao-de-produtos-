@@ -4,7 +4,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Optional
@@ -12,6 +12,7 @@ from defusedxml.common import DefusedXmlException
 from defusedxml import ElementTree as ET
 from xml.etree.ElementTree import Element
 from uuid import UUID
+from zoneinfo import ZoneInfo
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, status, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -21,6 +22,9 @@ import pandas as pd
 
 import auth
 import security
+import estoque_loja
+import lojas
+from lojas_sqlite import migrar_lojas_sqlite
 
 DB_PATH = security.DB_PATH
 PASTA_XMLS_PROCESSADOS = "xmls_processados"
@@ -39,7 +43,7 @@ app.add_middleware(
     allow_origins=security.ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "Accept", "Origin"],
+    allow_headers=["Content-Type", "Authorization", "Accept", "Origin", "X-Loja-Id"],
 )
 
 
@@ -174,9 +178,12 @@ def inicializar_banco() -> None:
     conn.commit()
     conn.close()
     auth.inicializar_tabela_usuarios(DB_PATH)
+    migrar_lojas_sqlite(DB_PATH)
 
 
 inicializar_banco()
+app.include_router(lojas.router)
+app.include_router(estoque_loja.router)
 
 
 def registrar_auditoria(
@@ -188,15 +195,13 @@ def registrar_auditoria(
 ) -> None:
     """Registra uma ação segura na trilha de auditoria sem gravar dados sensíveis."""
     try:
-        conn = security.get_db_connection(DB_PATH)
-        cursor = conn.cursor()
-        data_hora = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-        cursor.execute("""
-            INSERT INTO trilha_auditoria (usuario_id, usuario_nome, acao, detalhes, ip, data_hora)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (usuario_id, usuario_nome or "Sistema", acao, detalhes, ip or "127.0.0.1", data_hora))
-        conn.commit()
-        conn.close()
+        with closing(security.get_db_connection(DB_PATH)) as conn, conn:
+            data = lojas.agora_utc()
+            conn.execute("""
+                INSERT INTO trilha_auditoria (
+                    loja_id, usuario_id, usuario_nome, acao, detalhes, ip, data_hora, ocorrido_em
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (usuario_id, usuario_id, usuario_nome or "Sistema", acao, detalhes, ip, data, data))
     except Exception as e:
         print(f"[Auditoria] Falha ao registrar evento: {e}")
 
@@ -457,32 +462,6 @@ class CalculoRequest(ParametrosPrecificacao):
 
 class AjustesNotaRequest(ParametrosPrecificacao):
     unidades_por_embalagem: Dict[str, Annotated[float, Field(gt=0, allow_inf_nan=False)]]
-
-
-class EstoqueItemRequest(BaseModel):
-    id: Optional[int] = None
-    codigo: str = Field(..., min_length=1, max_length=60)
-    produto: str = Field(..., min_length=1, max_length=200)
-    unidade: Optional[str] = Field("UN", max_length=20)
-    quantidade_atual: float = Field(0.0, ge=0.0, le=10000000.0)
-    estoque_minimo: float = Field(5.0, ge=0.0, le=10000000.0)
-    custo_unitario: float = Field(0.0, ge=0.0, le=100000000.0)
-    preco_venda: float = Field(0.0, ge=0.0, le=100000000.0)
-    fornecedor_ultimo: Optional[str] = Field("", max_length=150)
-    categoria: Optional[str] = Field("Geral", max_length=100)
-
-
-class MovimentacaoRequest(BaseModel):
-    produto_id: int
-    tipo: str = Field(..., pattern=r"^(ENTRADA|SAIDA|AJUSTE|entrada|saida|ajuste)$")
-    quantidade: float = Field(..., ge=0.000001, le=10000000.0)
-    motivo: Optional[str] = Field("", max_length=200)
-    documento_ref: Optional[str] = Field("", max_length=100)
-
-
-class IncorporarNfeRequest(BaseModel):
-    produtos: List[Dict[str, Any]]
-    numero_nota: Optional[str] = Field("", max_length=50)
 
 
 class AuditoriaLogRequest(BaseModel):
@@ -1161,19 +1140,16 @@ def export_csv(
 # ==========================================
 @app.get("/api/estoque")
 def get_estoque(
+    sessao: lojas.Sessao,
     status_filtro: Optional[str] = None,
     busca: Optional[str] = None,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
 ):
-    conn = security.get_db_connection(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT * FROM estoque_produtos 
-        WHERE usuario_id = ? 
-        ORDER BY produto ASC
-    """, (current_user["id"],))
-    todos = [dict(r) for r in cursor.fetchall()]
-    conn.close()
+    with lojas.transacao_loja(sessao.id) as conn:
+        perfil = lojas.autorizar(conn, sessao)
+        todos = [dict(r) for r in conn.execute("""
+            SELECT * FROM estoque_produtos
+            WHERE usuario_id = ? AND arquivado_em IS NULL ORDER BY produto ASC
+        """, (sessao.id,)).fetchall()]
 
     produtos_formatados = []
     totais = {
@@ -1225,9 +1201,10 @@ def get_estoque(
         if termo_busca:
             cod = str(p.get("codigo") or "").lower()
             prod = str(p.get("produto") or "").lower()
-            forn = str(p.get("fornecedor_ultimo") or "").lower()
-            cat = str(p.get("categoria") or "").lower()
-            if termo_busca not in cod and termo_busca not in prod and termo_busca not in forn and termo_busca not in cat:
+            campos_busca = [cod, prod]
+            if perfil == lojas.ADMIN:
+                campos_busca.extend(str(p.get(campo) or "").lower() for campo in ("fornecedor_ultimo", "categoria"))
+            if not any(termo_busca in campo for campo in campos_busca):
                 continue
 
         produtos_formatados.append(p)
@@ -1237,316 +1214,32 @@ def get_estoque(
     totais["lucro_potencial"] = round(totais["lucro_potencial"], 2)
     totais["margem_media_pct"] = round((totais["lucro_potencial"] / totais["valor_total_venda"] * 100), 2) if totais["valor_total_venda"] > 0 else 0.0
 
+    if perfil != lojas.ADMIN:
+        campos = ("id", "codigo", "produto", "unidade", "quantidade_atual", "estoque_minimo", "status_estoque")
+        if perfil == "vendedor":
+            campos += ("preco_venda",)
+        produtos_formatados = [{campo: p[campo] for campo in campos} for p in produtos_formatados]
+        totais = {campo: valor for campo, valor in totais.items() if campo.startswith(("total_itens", "itens_"))}
+
     return {
         "produtos": produtos_formatados,
         "resumo": totais,
     }
 
 
-@app.post("/api/estoque/item")
-def save_estoque_item(
-    req: EstoqueItemRequest,
-    request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
-):
-    conn = security.get_db_connection(DB_PATH)
-    cursor = conn.cursor()
-    agora = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-    ip = request.client.host if request.client else "127.0.0.1"
-
-    if req.id:
-        # Previne BOLA: valida se o item a ser editado pertence ao usuário logado
-        cursor.execute("SELECT id FROM estoque_produtos WHERE id = ? AND usuario_id = ?", (req.id, current_user["id"]))
-        if not cursor.fetchone():
-            conn.close()
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produto não encontrado no seu estoque.")
-
-        cursor.execute("""
-            UPDATE estoque_produtos SET
-                codigo = ?, produto = ?, unidade = ?, quantidade_atual = ?,
-                estoque_minimo = ?, custo_unitario = ?, preco_venda = ?,
-                fornecedor_ultimo = ?, categoria = ?, atualizado_em = ?
-            WHERE id = ? AND usuario_id = ?
-        """, (
-            req.codigo.strip(), req.produto.strip(), req.unidade.strip() or "UN",
-            float(req.quantidade_atual), float(req.estoque_minimo),
-            float(req.custo_unitario), float(req.preco_venda),
-            req.fornecedor_ultimo or "", req.categoria or "Geral", agora, req.id, current_user["id"]
-        ))
-        conn.commit()
-        conn.close()
-
-        registrar_auditoria(
-            current_user["id"], current_user["nome"], "EDICAO_ESTOQUE_ITEM",
-            f"Item '{req.produto}' (Cód: {req.codigo}) editado.", ip
-        )
-        return {"message": "Produto de estoque atualizado com sucesso!"}
-    else:
-        try:
-            returning_id = " RETURNING id" if security.USE_POSTGRES else ""
-            cursor.execute("""
-                INSERT INTO estoque_produtos (
-                    codigo, produto, unidade, quantidade_atual, estoque_minimo,
-                    custo_unitario, preco_venda, fornecedor_ultimo, categoria,
-                    usuario_id, criado_em, atualizado_em
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """ + returning_id, (
-                req.codigo.strip(), req.produto.strip(), req.unidade.strip() or "UN",
-                float(req.quantidade_atual), float(req.estoque_minimo),
-                float(req.custo_unitario), float(req.preco_venda),
-                req.fornecedor_ultimo or "", req.categoria or "Geral",
-                current_user["id"], agora, agora
-            ))
-            novo_id = cursor.fetchone()["id"] if security.USE_POSTGRES else cursor.lastrowid
-
-            if req.quantidade_atual > 0:
-                cursor.execute("""
-                    INSERT INTO estoque_movimentacoes (
-                        produto_id, codigo, tipo, quantidade, quantidade_anterior, quantidade_nova,
-                        motivo, documento_ref, usuario_id, usuario_nome, data_hora
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    novo_id, req.codigo.strip(), "ENTRADA", float(req.quantidade_atual),
-                    0.0, float(req.quantidade_atual), "Saldo Inicial", "Cadastro manual",
-                    current_user["id"], current_user["nome"], agora
-                ))
-
-            conn.commit()
-            conn.close()
-
-            registrar_auditoria(
-                current_user["id"], current_user["nome"], "CADASTRO_ESTOQUE_ITEM",
-                f"Novo item '{req.produto}' cadastrado com saldo de {req.quantidade_atual}.", ip
-            )
-            return {"message": "Produto cadastrado com sucesso no estoque!", "id": novo_id}
-        except sqlite3.IntegrityError:
-            conn.close()
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Já existe um produto com este código cadastrado em seu estoque.")
-
-
-@app.delete("/api/estoque/{produto_id}")
-def delete_estoque_item(
-    produto_id: int,
-    request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
-):
-    conn = security.get_db_connection(DB_PATH)
-    cursor = conn.cursor()
-    # Valida ownership estrito
-    cursor.execute("SELECT codigo, produto FROM estoque_produtos WHERE id = ? AND usuario_id = ?", (produto_id, current_user["id"]))
-    item = cursor.fetchone()
-    if not item:
-        conn.close()
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produto não encontrado no seu estoque.")
-
-    codigo, produto = item["codigo"], item["produto"]
-    cursor.execute("DELETE FROM estoque_produtos WHERE id = ? AND usuario_id = ?", (produto_id, current_user["id"]))
-    cursor.execute("DELETE FROM estoque_movimentacoes WHERE produto_id = ? AND usuario_id = ?", (produto_id, current_user["id"]))
-    conn.commit()
-    conn.close()
-
-    ip = request.client.host if request and request.client else "127.0.0.1"
-    registrar_auditoria(current_user["id"], current_user["nome"], "EXCLUSAO_ESTOQUE_ITEM", f"Produto '{produto}' ({codigo}) removido.", ip)
-    return {"message": "Produto removido do estoque com sucesso!"}
-
-
-@app.post("/api/estoque/movimentar")
-def movimentar_estoque(
-    req: MovimentacaoRequest,
-    request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
-):
-    conn = security.get_db_connection(DB_PATH)
-    cursor = conn.cursor()
-    # Previne BOLA: valida se o produto pertence ao usuário logado
-    lock = " FOR UPDATE" if security.USE_POSTGRES else ""
-    cursor.execute(
-        "SELECT * FROM estoque_produtos WHERE id = ? AND usuario_id = ?" + lock,
-        (req.produto_id, current_user["id"]),
-    )
-    item = cursor.fetchone()
-    if not item:
-        conn.close()
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produto não localizado em seu estoque.")
-
-    prod_dict = dict(item)
-    qtd_anterior = float(prod_dict["quantidade_atual"])
-    tipo = req.tipo.upper()
-    qtd_mov = float(req.quantidade)
-
-    if tipo == "ENTRADA":
-        qtd_nova = qtd_anterior + qtd_mov
-    elif tipo == "SAIDA":
-        if qtd_mov > qtd_anterior:
-            conn.close()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Saldo insuficiente! Saldo atual em estoque: {qtd_anterior}, tentativa de saída: {qtd_mov}",
-            )
-        qtd_nova = qtd_anterior - qtd_mov
-    elif tipo == "AJUSTE":
-        qtd_nova = qtd_mov
-    else:
-        conn.close()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tipo de movimentação inválido.")
-
-    agora = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-    cursor.execute(
-        "UPDATE estoque_produtos SET quantidade_atual = ?, atualizado_em = ? WHERE id = ? AND usuario_id = ?",
-        (qtd_nova, agora, req.produto_id, current_user["id"]),
-    )
-
-    cursor.execute("""
-        INSERT INTO estoque_movimentacoes (
-            produto_id, codigo, tipo, quantidade, quantidade_anterior, quantidade_nova,
-            motivo, documento_ref, usuario_id, usuario_nome, data_hora
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        req.produto_id, prod_dict["codigo"], tipo, qtd_mov,
-        qtd_anterior, qtd_nova, req.motivo or "Movimentação manual", req.documento_ref or "",
-        current_user["id"], current_user["nome"], agora
-    ))
-    conn.commit()
-    conn.close()
-
-    ip = request.client.host if request.client else "127.0.0.1"
-    registrar_auditoria(
-        current_user["id"], current_user["nome"], f"MOVIMENTACAO_{tipo}",
-        f"{tipo} de {qtd_mov} un no item '{prod_dict['produto']}'. Saldo: {qtd_anterior} -> {qtd_nova}.", ip
-    )
-
-    return {
-        "message": f"Movimentação de {tipo} registrada com sucesso!",
-        "quantidade_anterior": qtd_anterior,
-        "quantidade_nova": qtd_nova,
-    }
-
-
-@app.post("/api/estoque/incorporar-nfe")
-def incorporar_nfe(
-    req: IncorporarNfeRequest,
-    request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
-):
-    conn = security.get_db_connection(DB_PATH)
-    cursor = conn.cursor()
-    agora = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-    incorporados_contagem = 0
-
-    if security.USE_POSTGRES:
-        # Serialize imports for one account, including items not created yet.
-        cursor.execute("SELECT id FROM usuarios WHERE id = ? FOR UPDATE", (current_user["id"],))
-
-    for item in req.produtos:
-        codigo = str(item.get("codigo", "")).strip()
-        produto_nome = str(item.get("produto", "")).strip()
-        unidade = str(item.get("unidade", "UN")).strip()
-        qtd_entrada = max(0.0, float(item.get("quantidade_real", item.get("quantidade", 0.0))))
-        custo_unitario = max(0.0, float(item.get("custo_unitario_final", item.get("custo_unitario_original", 0.0))))
-        preco_venda = max(0.0, float(item.get("preco_revenda_unitario", 0.0)))
-        fornecedor = str(item.get("fornecedor", "")).strip()
-
-        if not codigo or not produto_nome:
-            continue
-
-        cursor.execute(
-            "SELECT * FROM estoque_produtos WHERE codigo = ? AND usuario_id = ?"
-            + (" FOR UPDATE" if security.USE_POSTGRES else ""),
-            (codigo, current_user["id"]),
-        )
-        existente = cursor.fetchone()
-
-        if existente:
-            p_id = existente["id"]
-            qtd_anterior = float(existente["quantidade_atual"])
-            qtd_nova = qtd_anterior + qtd_entrada
-
-            cursor.execute("""
-                UPDATE estoque_produtos SET
-                    quantidade_atual = ?,
-                    custo_unitario = ?,
-                    preco_venda = ?,
-                    fornecedor_ultimo = ?,
-                    atualizado_em = ?
-                WHERE id = ? AND usuario_id = ?
-            """, (
-                qtd_nova,
-                custo_unitario if custo_unitario > 0 else existente["custo_unitario"],
-                preco_venda if preco_venda > 0 else existente["preco_venda"],
-                fornecedor or existente["fornecedor_ultimo"],
-                agora,
-                p_id,
-                current_user["id"],
-            ))
-
-            cursor.execute("""
-                INSERT INTO estoque_movimentacoes (
-                    produto_id, codigo, tipo, quantidade, quantidade_anterior, quantidade_nova,
-                    motivo, documento_ref, usuario_id, usuario_nome, data_hora
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                p_id, codigo, "ENTRADA", qtd_entrada, qtd_anterior, qtd_nova,
-                "Incorporação de NF-e", f"NF-e {req.numero_nota or ''}",
-                current_user["id"], current_user["nome"], agora
-            ))
-        else:
-            returning_id = " RETURNING id" if security.USE_POSTGRES else ""
-            cursor.execute("""
-                INSERT INTO estoque_produtos (
-                    codigo, produto, unidade, quantidade_atual, estoque_minimo,
-                    custo_unitario, preco_venda, fornecedor_ultimo, categoria,
-                    usuario_id, criado_em, atualizado_em
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """ + returning_id, (
-                codigo, produto_nome, unidade, qtd_entrada, 5.0,
-                custo_unitario, preco_venda, fornecedor, "Geral",
-                current_user["id"], agora, agora
-            ))
-            novo_id = cursor.fetchone()["id"] if security.USE_POSTGRES else cursor.lastrowid
-            cursor.execute("""
-                INSERT INTO estoque_movimentacoes (
-                    produto_id, codigo, tipo, quantidade, quantidade_anterior, quantidade_nova,
-                    motivo, documento_ref, usuario_id, usuario_nome, data_hora
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                novo_id, codigo, "ENTRADA", qtd_entrada, 0.0, qtd_entrada,
-                "Entrada inicial NF-e", f"NF-e {req.numero_nota or ''}",
-                current_user["id"], current_user["nome"], agora
-            ))
-
-        incorporados_contagem += 1
-
-    conn.commit()
-    conn.close()
-
-    ip = request.client.host if request.client else "127.0.0.1"
-    registrar_auditoria(
-        current_user["id"], current_user["nome"], "INCORPORACAO_ESTOQUE",
-        f"Incorporados {incorporados_contagem} itens da NF-e {req.numero_nota or 'N/A'} ao estoque.", ip
-    )
-
-    return {
-        "message": f"{incorporados_contagem} produto(s) incorporado(s) ao estoque com sucesso!",
-        "total_incorporados": incorporados_contagem,
-    }
-
-
 @app.get("/api/estoque/movimentacoes")
 def get_movimentacoes(
+    sessao: lojas.Sessao,
     produto_id: Optional[int] = None,
     limit: int = Query(50, ge=1, le=500),
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
 ):
-    conn = security.get_db_connection(DB_PATH)
-    cursor = conn.cursor()
-
     query = """
-        SELECT m.*, p.produto as nome_produto, p.unidade 
+        SELECT m.*, COALESCE(m.produto_nome, p.produto) AS nome_produto, p.unidade
         FROM estoque_movimentacoes m
-        LEFT JOIN estoque_produtos p ON m.produto_id = p.id
-        WHERE m.usuario_id = ?
+        LEFT JOIN estoque_produtos p ON m.produto_id = p.id AND p.usuario_id = m.loja_id
+        WHERE m.loja_id = ?
     """
-    params = [current_user["id"]]
+    params = [sessao.id]
 
     if produto_id is not None:
         query += " AND m.produto_id = ?"
@@ -1555,9 +1248,9 @@ def get_movimentacoes(
     query += " ORDER BY m.id DESC LIMIT ?"
     params.append(limit)
 
-    cursor.execute(query, tuple(params))
-    linhas = [dict(r) for r in cursor.fetchall()]
-    conn.close()
+    with lojas.transacao_loja(sessao.id) as conn:
+        lojas.autorizar(conn, sessao, lojas.ADMIN, "estoquista")
+        linhas = [dict(r) for r in conn.execute(query, params).fetchall()]
     return {"movimentacoes": linhas}
 
 
@@ -1565,26 +1258,20 @@ def get_movimentacoes(
 # 10. ENDPOINTS DE RELATÓRIOS & ANALYTICS (PROTEGIDOS)
 # ==========================================
 @app.get("/api/relatorios/desempenho")
-def get_relatorio_desempenho(current_user: Dict[str, Any] = Depends(security.get_current_user)):
-    conn = security.get_db_connection(DB_PATH)
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT * FROM estoque_produtos 
-        WHERE usuario_id = ? 
-        ORDER BY produto ASC
-    """, (current_user["id"],))
-    produtos = [dict(r) for r in cursor.fetchall()]
-
-    cursor.execute("""
-        SELECT m.*, p.produto as nome_produto 
-        FROM estoque_movimentacoes m
-        LEFT JOIN estoque_produtos p ON m.produto_id = p.id
-        WHERE m.usuario_id = ?
-        ORDER BY m.id DESC LIMIT 15
-    """, (current_user["id"],))
-    ultimas_mov = [dict(r) for r in cursor.fetchall()]
-    conn.close()
+def get_relatorio_desempenho(sessao: lojas.Sessao):
+    with lojas.transacao_loja(sessao.id) as conn:
+        lojas.autorizar(conn, sessao, lojas.ADMIN)
+        produtos = [dict(r) for r in conn.execute("""
+            SELECT * FROM estoque_produtos
+            WHERE usuario_id = ? AND arquivado_em IS NULL ORDER BY produto ASC
+        """, (sessao.id,)).fetchall()]
+        ultimas_mov = [dict(r) for r in conn.execute("""
+            SELECT m.*, COALESCE(m.produto_nome, p.produto) AS nome_produto
+            FROM estoque_movimentacoes m
+            LEFT JOIN estoque_produtos p ON m.produto_id = p.id AND p.usuario_id = m.loja_id
+            WHERE m.loja_id = ?
+            ORDER BY m.id DESC LIMIT 15
+        """, (sessao.id,)).fetchall()]
 
     total_itens = len(produtos)
     total_unidades = 0.0
@@ -1686,9 +1373,9 @@ def get_relatorio_desempenho(current_user: Dict[str, Any] = Depends(security.get
 @app.get("/api/relatorios/reposicao-csv")
 def download_reposicao_csv(
     request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    sessao: lojas.Sessao,
 ):
-    dados = get_relatorio_desempenho(current_user=current_user)
+    dados = get_relatorio_desempenho(sessao)
     lista = dados.get("reposicao_sugerida", [])
 
     if not lista:
@@ -1715,7 +1402,7 @@ def download_reposicao_csv(
     df.to_csv(csv_buffer, index=False, sep=";", decimal=",", encoding="utf-8-sig")
 
     ip = request.client.host if request and request.client else "127.0.0.1"
-    registrar_auditoria(current_user["id"], current_user["nome"], "EXPORTACAO_RELATORIO_REPOSICAO", f"Exportado relatório com {len(lista)} item(ns).", ip)
+    registrar_auditoria(sessao.usuario["id"], sessao.usuario["nome"], "EXPORTACAO_RELATORIO_REPOSICAO", f"Exportado relatório com {len(lista)} item(ns).", ip)
 
     return Response(
         content=csv_buffer.getvalue().encode("utf-8-sig"),
@@ -1729,99 +1416,137 @@ def download_reposicao_csv(
 # ==========================================
 # 11. ENDPOINTS DE TRILHA DE AUDITORIA (PROTEGIDOS)
 # ==========================================
+class AuditoriaFiltros(BaseModel):
+    acao: str | None = Field(None, max_length=100)
+    tipo: str | None = Field(None, max_length=100)
+    termo: str | None = Field(None, max_length=200)
+    funcionario_id: int | None = Field(None, ge=1, le=2147483647)
+    produto_id: int | None = Field(None, ge=1, le=2147483647)
+    inicio: date | None = None
+    fim: date | None = Field(None, lt=date.max)
+    limit: int = Field(100, ge=1, le=500)
+    offset: int = Field(0, ge=0, le=2147483647)
+
+
+def consultar_auditoria(sessao, filtros, limit, offset):
+    consulta = " FROM trilha_auditoria WHERE loja_id = ?"
+    params = [sessao.id]
+    operador_busca = "ILIKE" if security.USE_POSTGRES else "LIKE"
+    if filtros.acao and filtros.acao != "TODAS":
+        consulta += f" AND acao {operador_busca} ?"
+        params.append(f"%{filtros.acao}%")
+    if filtros.tipo:
+        consulta += " AND acao = ?"
+        params.append(filtros.tipo)
+    if filtros.termo:
+        consulta += f""" AND (detalhes {operador_busca} ? OR acao {operador_busca} ?
+                           OR COALESCE(produto_nome, '') {operador_busca} ?)"""
+        params.extend([f"%{filtros.termo}%"] * 3)
+    if filtros.funcionario_id:
+        consulta += " AND (usuario_id = ? OR alvo_usuario_id = ?)"
+        params.extend([filtros.funcionario_id] * 2)
+    if filtros.produto_id:
+        consulta += " AND produto_id = ?"
+        params.append(filtros.produto_id)
+    if filtros.inicio and filtros.fim and filtros.inicio > filtros.fim:
+        raise HTTPException(422, detail="A data final deve ser igual ou posterior à data inicial.")
+
+    fuso = ZoneInfo("America/Sao_Paulo")
+    limites = (
+        (filtros.inicio, ">="),
+        (filtros.fim + timedelta(days=1) if filtros.fim else None, "<"),
+    )
+    for dia, operador in limites:
+        if dia:
+            limite_utc = datetime.combine(dia, time.min, fuso).astimezone(timezone.utc)
+            consulta += f""" AND ((length(ocorrido_em) > 19 AND ocorrido_em {operador} ?)
+                               OR (length(ocorrido_em) = 19 AND ocorrido_em {operador} ?))"""
+            params.extend([limite_utc.strftime("%Y-%m-%dT%H:%M:%S"), dia.isoformat()])
+    with lojas.transacao_loja(sessao.id) as conn:
+        lojas.autorizar(conn, sessao, lojas.ADMIN)
+        total = conn.execute("SELECT COUNT(*) AS total" + consulta, params).fetchone()["total"]
+        logs = conn.execute(
+            "SELECT *" + consulta + " ORDER BY ocorrido_em DESC NULLS LAST, id DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+    return {"logs": [dict(log) for log in logs], "total": total}
+
+
 @app.get("/api/auditoria")
 def get_auditoria(
-    acao: Optional[str] = None,
-    termo: Optional[str] = None,
-    limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0),
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    sessao: lojas.Sessao,
+    filtros: Annotated[AuditoriaFiltros, Query()],
 ):
-    conn = security.get_db_connection(DB_PATH)
-    cursor = conn.cursor()
-    operador_busca = "ILIKE" if security.USE_POSTGRES else "LIKE"
+    return consultar_auditoria(sessao, filtros, filtros.limit, filtros.offset)
 
-    query = "SELECT * FROM trilha_auditoria WHERE usuario_id = ?"
-    params = [current_user["id"]]
 
-    if acao and acao != "TODAS":
-        query += f" AND acao {operador_busca} ?"
-        params.append(f"%{acao}%")
-
-    if termo:
-        query += f" AND (detalhes {operador_busca} ? OR acao {operador_busca} ?)"
-        termo_p = f"%{termo}%"
-        params.extend([termo_p, termo_p])
-
-    # Contagem total
-    count_query = query.replace("SELECT *", "SELECT COUNT(*) AS total")
-    cursor.execute(count_query, tuple(params))
-    total = cursor.fetchone()["total"]
-
-    query += " ORDER BY id DESC LIMIT ? OFFSET ?"
-    params.extend([limit, offset])
-
-    cursor.execute(query, tuple(params))
-    logs = [dict(r) for r in cursor.fetchall()]
-    conn.close()
-
-    return {"logs": logs, "total": total}
+@app.get("/api/auditoria/filtros")
+def get_auditoria_filtros(sessao: lojas.Sessao):
+    with lojas.transacao_loja(sessao.id) as conn:
+        lojas.autorizar(conn, sessao, lojas.ADMIN)
+        funcionarios = conn.execute(
+            """SELECT u.id, u.nome FROM usuarios u JOIN (
+                SELECT usuario_id AS id FROM trilha_auditoria WHERE loja_id = ?
+                UNION SELECT alvo_usuario_id FROM trilha_auditoria WHERE loja_id = ?
+                UNION SELECT usuario_id FROM loja_membros WHERE loja_id = ?
+                UNION SELECT id FROM lojas WHERE id = ?
+            ) equipe ON equipe.id = u.id ORDER BY u.nome, u.id""",
+            (sessao.id,) * 4,
+        ).fetchall()
+        produtos = conn.execute(
+            """SELECT eventos.produto_id AS id, COALESCE(p.produto, eventos.nome) AS nome
+               FROM (
+                   SELECT produto_id, MAX(produto_nome) AS nome FROM trilha_auditoria
+                   WHERE loja_id = ? AND produto_id IS NOT NULL GROUP BY produto_id
+               ) eventos LEFT JOIN estoque_produtos p ON p.id = eventos.produto_id AND p.usuario_id = ?
+               ORDER BY nome, id""",
+            (sessao.id, sessao.id),
+        ).fetchall()
+        acoes = conn.execute(
+            "SELECT DISTINCT acao FROM trilha_auditoria WHERE loja_id = ? ORDER BY acao",
+            (sessao.id,),
+        ).fetchall()
+    return {
+        "funcionarios": [dict(f) for f in funcionarios],
+        "produtos": [dict(p) for p in produtos],
+        "acoes": [a["acao"] for a in acoes],
+    }
 
 
 @app.post("/api/auditoria/log")
-def log_auditoria_evento(
-    req: AuditoriaLogRequest,
-    request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
-):
-    ip = request.client.host if request.client else "127.0.0.1"
-    # REGRA: usuário e id obtidos estritamente do token autenticado
-    registrar_auditoria(
-        current_user["id"],
-        current_user["nome"],
-        req.acao,
-        req.detalhes,
-        ip,
-    )
+def log_auditoria_evento(req: AuditoriaLogRequest, request: Request, sessao: lojas.Sessao):
+    # Client telemetry cannot use the action names reserved for server operations.
+    with lojas.transacao_loja(sessao.id, escrita=True) as conn:
+        lojas.autorizar(conn, sessao, lojas.ADMIN)
+        lojas.registrar_evento(
+            conn, sessao, f"CLIENTE_{req.acao}", req.detalhes, lojas.ip_cliente(request),
+        )
     return {"status": "ok"}
 
 
 @app.get("/api/auditoria/export-csv")
 def export_auditoria_csv(
-    acao: Optional[str] = None,
-    termo: Optional[str] = None,
-    request: Request = None,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    request: Request,
+    sessao: lojas.Sessao,
+    filtros: Annotated[AuditoriaFiltros, Query()],
 ):
-    dados = get_auditoria(acao=acao, termo=termo, limit=5000, offset=0, current_user=current_user)
-    logs = dados.get("logs", [])
-
-    if not logs:
-        df = pd.DataFrame(columns=["ID", "Data/Hora", "Usuário", "Ação", "Detalhes", "IP"])
-    else:
-        df = pd.DataFrame(logs)
-        mapa = {
-            "id": "ID",
-            "data_hora": "Data/Hora",
-            "usuario_nome": "Usuário",
-            "acao": "Ação",
-            "detalhes": "Detalhes",
-            "ip": "IP",
-        }
-        df = df[[c for c in mapa.keys() if c in df.columns]].rename(columns=mapa)
-
-    csv_buffer = io.StringIO()
-    df.to_csv(csv_buffer, index=False, sep=";", decimal=",", encoding="utf-8-sig")
-
-    ip = request.client.host if request and request.client else "127.0.0.1"
-    registrar_auditoria(current_user["id"], current_user["nome"], "EXPORTACAO_TRILHA_AUDITORIA", f"Exportação de auditoria com {len(logs)} registros.", ip)
-
+    logs = consultar_auditoria(sessao, filtros, 5000, 0)["logs"]
+    colunas = {
+        "id": "ID", "data_hora": "Data/Hora", "usuario_id": "ID do responsável",
+        "usuario_nome": "Responsável", "acao": "Ação", "produto_id": "ID do produto",
+        "produto_nome": "Produto", "quantidade_anterior": "Saldo anterior",
+        "quantidade_nova": "Novo saldo", "motivo": "Motivo", "venda_id": "Venda",
+        "detalhes": "Detalhes", "ip": "IP",
+    }
+    df = pd.DataFrame(logs, columns=colunas).rename(columns=colunas)
+    csv = df.to_csv(index=False, sep=";", decimal=",")
+    registrar_auditoria(
+        sessao.usuario["id"], sessao.usuario["nome"], "EXPORTACAO_TRILHA_AUDITORIA",
+        f"Exportação de auditoria com {len(logs)} registros.", lojas.ip_cliente(request),
+    )
     return Response(
-        content=csv_buffer.getvalue().encode("utf-8-sig"),
-        media_type="text/csv",
-        headers={
-            "Content-Disposition": f"attachment; filename=trilha_auditoria_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-        }
+        content=csv.encode("utf-8-sig"), media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=trilha_auditoria.csv"},
     )
 
 

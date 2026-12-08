@@ -1,4 +1,9 @@
 const API_BASE = '/api';
+let lojaAtiva = null;
+
+export function setLojaAtiva(id) {
+  lojaAtiva = id;
+}
 
 // Token Management
 export function getAccessToken() {
@@ -28,6 +33,9 @@ export async function authFetch(url, options = {}) {
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
+  if (lojaAtiva && /^\/api\/(estoque|vendas|relatorios|auditoria|lojas\/equipe|lojas\/convites)(?:[/?]|$)/.test(url)) {
+    headers.set('X-Loja-Id', String(lojaAtiva));
+  }
 
   let res = await fetch(url, { ...options, headers });
 
@@ -47,7 +55,7 @@ export async function authFetch(url, options = {}) {
           setTokens(refreshData.access_token, refreshData.refresh_token);
 
           // Retry original request with newly refreshed token
-          const retryHeaders = new Headers(options.headers || {});
+          const retryHeaders = new Headers(headers);
           retryHeaders.set('Authorization', `Bearer ${refreshData.access_token}`);
           res = await fetch(url, { ...options, headers: retryHeaders });
         } else {
@@ -65,8 +73,35 @@ export async function authFetch(url, options = {}) {
     }
   }
 
+  if (res.status === 403 && headers.has('X-Loja-Id')) {
+    window.dispatchEvent(new CustomEvent('loja:acesso-alterado'));
+  }
   return res;
 }
+
+async function apiJson(path, method = 'GET', body, signal) {
+  const options = { method, signal };
+  if (body !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(body);
+  }
+  const res = await authFetch(`${API_BASE}${path}`, options);
+  const data = await res.json();
+  if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Verifique os campos e tente novamente.');
+  return data;
+}
+
+export const listarLojas = (signal) => apiJson('/lojas', 'GET', undefined, signal);
+export const listarEquipe = () => apiJson('/lojas/equipe');
+export const criarConvite = (dados) => apiJson('/lojas/convites', 'POST', dados);
+export const cancelarConvite = (id) => apiJson(`/lojas/convites/${id}`, 'DELETE');
+export const responderConvite = (id, dados) => apiJson(`/lojas/convites/${id}/resposta`, 'PUT', dados);
+export const alterarPerfilMembro = (id, perfil) => apiJson(`/lojas/equipe/${id}`, 'PUT', { perfil });
+export const removerMembro = (id) => apiJson(`/lojas/equipe/${id}`, 'DELETE');
+
+export const registrarVenda = (dados) => apiJson('/vendas', 'POST', dados);
+export const listarVendas = (cursor) => apiJson(`/vendas${cursor ? `?antes_de=${cursor}` : ''}`);
+export const cancelarVenda = (id, motivo) => apiJson(`/vendas/${id}/cancelamento`, 'POST', { motivo });
 
 // ==========================================
 // AUTENTICAÇÃO & USUÁRIO
@@ -276,12 +311,12 @@ export async function downloadCalculatedCsv(produtos) {
 // ==========================================
 // SERVIÇOS DE GESTÃO DE ESTOQUE
 // ==========================================
-export async function getEstoque(userId, statusFiltro = 'todos', busca = '') {
+export async function getEstoque(statusFiltro = 'todos', busca = '', signal) {
   let url = `${API_BASE}/estoque?`;
   if (statusFiltro && statusFiltro !== 'todos') url += `status_filtro=${encodeURIComponent(statusFiltro)}&`;
   if (busca) url += `busca=${encodeURIComponent(busca)}&`;
 
-  const res = await authFetch(url);
+  const res = await authFetch(url, { signal });
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || 'Erro ao carregar catálogo de estoque');
   return data;
@@ -298,7 +333,7 @@ export async function saveEstoqueItem(itemData) {
   return data;
 }
 
-export async function deleteEstoqueItem(produtoId, userId, userName) {
+export async function deleteEstoqueItem(produtoId) {
   const url = `${API_BASE}/estoque/${produtoId}`;
   const res = await authFetch(url, { method: 'DELETE' });
   const data = await res.json();
@@ -328,7 +363,7 @@ export async function incorporarNfeAoEstoque(payload) {
   return data;
 }
 
-export async function getMovimentacoesEstoque(userId, produtoId = null, limit = 50) {
+export async function getMovimentacoesEstoque(produtoId = null, limit = 50) {
   let url = `${API_BASE}/estoque/movimentacoes?limit=${limit}&`;
   if (produtoId) url += `produto_id=${produtoId}&`;
 
@@ -365,35 +400,16 @@ export async function downloadReposicaoCsv(userId) {
 // ==========================================
 // SERVIÇOS DE TRILHA DE AUDITORIA
 // ==========================================
-export async function getAuditoriaLogs(userId, acao = 'TODAS', termo = '', limit = 100, offset = 0) {
-  let url = `${API_BASE}/auditoria?limit=${limit}&offset=${offset}&`;
-  if (acao && acao !== 'TODAS') url += `acao=${encodeURIComponent(acao)}&`;
-  if (termo) url += `termo=${encodeURIComponent(termo)}&`;
-
-  const res = await authFetch(url);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.detail || 'Erro ao carregar logs de auditoria');
-  return data;
+function parametrosAuditoria(filtros) {
+  return new URLSearchParams(Object.entries(filtros).filter(([, valor]) => valor !== ''));
 }
 
-export async function logAuditoriaFrontend(eventData) {
-  try {
-    await authFetch(`${API_BASE}/auditoria/log`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(eventData),
-    });
-  } catch (e) {
-    console.warn('Falha ao registrar log de auditoria frontend:', e);
-  }
-}
+export const getAuditoriaLogs = (filtros, signal) =>
+  apiJson(`/auditoria?${parametrosAuditoria(filtros)}`, 'GET', undefined, signal);
+export const getAuditoriaFiltros = (signal) => apiJson('/auditoria/filtros', 'GET', undefined, signal);
 
-export async function downloadAuditoriaCsv(userId, acao = 'TODAS', termo = '') {
-  let url = `${API_BASE}/auditoria/export-csv?`;
-  if (acao && acao !== 'TODAS') url += `acao=${encodeURIComponent(acao)}&`;
-  if (termo) url += `termo=${encodeURIComponent(termo)}&`;
-
-  const res = await authFetch(url);
+export async function downloadAuditoriaCsv(filtros) {
+  const res = await authFetch(`${API_BASE}/auditoria/export-csv?${parametrosAuditoria(filtros)}`);
   if (!res.ok) throw new Error('Erro ao exportar trilha de auditoria');
   const blob = await res.blob();
   const downloadUrl = window.URL.createObjectURL(blob);
