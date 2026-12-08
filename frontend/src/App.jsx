@@ -1,3 +1,4 @@
+import EquipePage from "./pages/EquipePage";
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import confetti from 'canvas-confetti';
 import Navbar from './components/Navbar';
@@ -473,6 +474,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1">
+        {activeTab === "equipe" && <EquipePage />}
         {activeTab === 'pricing' && (
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
             

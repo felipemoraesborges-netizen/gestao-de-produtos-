@@ -20,6 +20,7 @@ from pydantic import BaseModel, EmailStr, Field
 import pandas as pd
 
 import auth
+import equipe
 import security
 
 DB_PATH = security.DB_PATH
@@ -34,6 +35,8 @@ app = FastAPI(
 # ==========================================
 # 1. CORS SEGURO (OWASP: Sem allow_origins=* com credentials)
 # ==========================================
+app.include_router(equipe.router)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=security.ALLOWED_ORIGINS,
@@ -90,6 +93,8 @@ def inicializar_banco() -> None:
     os.makedirs(PASTA_XMLS_PROCESSADOS, exist_ok=True)
     conn = security.get_db_connection(DB_PATH)
     cursor = conn.cursor()
+
+    cursor.execute(equipe.DDL)
 
     # Tabela historico_nfe
     cursor.execute("""
@@ -1163,7 +1168,7 @@ def export_csv(
 def get_estoque(
     status_filtro: Optional[str] = None,
     busca: Optional[str] = None,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(equipe.contexto),
 ):
     conn = security.get_db_connection(DB_PATH)
     cursor = conn.cursor()
@@ -1247,7 +1252,7 @@ def get_estoque(
 def save_estoque_item(
     req: EstoqueItemRequest,
     request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(equipe.contexto),
 ):
     conn = security.get_db_connection(DB_PATH)
     cursor = conn.cursor()
@@ -1328,7 +1333,7 @@ def save_estoque_item(
 def delete_estoque_item(
     produto_id: int,
     request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(equipe.contexto),
 ):
     conn = security.get_db_connection(DB_PATH)
     cursor = conn.cursor()
@@ -1354,9 +1359,13 @@ def delete_estoque_item(
 def movimentar_estoque(
     req: MovimentacaoRequest,
     request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(equipe.contexto),
 ):
+    if current_user.get("perfil_loja") == "vendedor" and req.tipo.upper() != "SAIDA":
+        raise HTTPException(403, "Vendedores podem registrar apenas saídas.")
     conn = security.get_db_connection(DB_PATH)
+    if not security.USE_POSTGRES:
+        conn.execute("BEGIN IMMEDIATE")
     cursor = conn.cursor()
     # Previne BOLA: valida se o produto pertence ao usuário logado
     lock = " FOR UPDATE" if security.USE_POSTGRES else ""
@@ -1426,7 +1435,7 @@ def movimentar_estoque(
 def incorporar_nfe(
     req: IncorporarNfeRequest,
     request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(equipe.contexto),
 ):
     conn = security.get_db_connection(DB_PATH)
     cursor = conn.cursor()
@@ -1535,7 +1544,7 @@ def incorporar_nfe(
 def get_movimentacoes(
     produto_id: Optional[int] = None,
     limit: int = Query(50, ge=1, le=500),
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(equipe.contexto),
 ):
     conn = security.get_db_connection(DB_PATH)
     cursor = conn.cursor()
@@ -1565,7 +1574,7 @@ def get_movimentacoes(
 # 10. ENDPOINTS DE RELATÓRIOS & ANALYTICS (PROTEGIDOS)
 # ==========================================
 @app.get("/api/relatorios/desempenho")
-def get_relatorio_desempenho(current_user: Dict[str, Any] = Depends(security.get_current_user)):
+def get_relatorio_desempenho(current_user: Dict[str, Any] = Depends(equipe.contexto)):
     conn = security.get_db_connection(DB_PATH)
     cursor = conn.cursor()
 
@@ -1686,7 +1695,7 @@ def get_relatorio_desempenho(current_user: Dict[str, Any] = Depends(security.get
 @app.get("/api/relatorios/reposicao-csv")
 def download_reposicao_csv(
     request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(equipe.contexto),
 ):
     dados = get_relatorio_desempenho(current_user=current_user)
     lista = dados.get("reposicao_sugerida", [])
@@ -1735,7 +1744,7 @@ def get_auditoria(
     termo: Optional[str] = None,
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(equipe.contexto),
 ):
     conn = security.get_db_connection(DB_PATH)
     cursor = conn.cursor()
@@ -1749,9 +1758,9 @@ def get_auditoria(
         params.append(f"%{acao}%")
 
     if termo:
-        query += f" AND (detalhes {operador_busca} ? OR acao {operador_busca} ?)"
+        query += f" AND (detalhes {operador_busca} ? OR acao {operador_busca} ? OR usuario_nome {operador_busca} ? OR data_hora {operador_busca} ?)"
         termo_p = f"%{termo}%"
-        params.extend([termo_p, termo_p])
+        params.extend([termo_p] * 4)
 
     # Contagem total
     count_query = query.replace("SELECT *", "SELECT COUNT(*) AS total")
@@ -1791,7 +1800,7 @@ def export_auditoria_csv(
     acao: Optional[str] = None,
     termo: Optional[str] = None,
     request: Request = None,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(equipe.contexto),
 ):
     dados = get_auditoria(acao=acao, termo=termo, limit=5000, offset=0, current_user=current_user)
     logs = dados.get("logs", [])
