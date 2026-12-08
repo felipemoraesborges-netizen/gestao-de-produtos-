@@ -46,6 +46,7 @@ export default function Navbar({
           </div>
 
           {/* Navigation Tabs (Desktop) */}
+          <button className="px-2 text-sm font-semibold" onClick={() => setActiveTab("equipe")}>Equipe</button>
           <nav className="hidden lg:flex items-center gap-1 bg-white/5 dark:bg-zinc-900/80 p-1 rounded-xl border border-white/10 dark:border-zinc-800">
             <button
               onClick={() => setActiveTab('pricing')}
