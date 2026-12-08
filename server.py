@@ -1827,4 +1827,13 @@ def export_auditoria_csv(
 
 # Servir build do frontend se existir
 if os.path.exists("frontend/dist"):
+    @app.api_route("/", methods=["GET", "HEAD"])
+    @app.api_route("/index.html", methods=["GET", "HEAD"])
+    def pagina_inicial():
+        return Response(
+            content=Path("frontend/dist/index.html").read_bytes(),
+            media_type="text/html",
+            headers={"Cache-Control": "no-store", "Vercel-CDN-Cache-Control": "no-store"},
+        )
+
     app.mount("/", StaticFiles(directory="frontend/dist", html=True), name="frontend")
