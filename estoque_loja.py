@@ -227,55 +227,59 @@ def movimentar_estoque(req: MovimentacaoRequest, request: Request, sessao: Sessa
 
 @router.post("/estoque/incorporar-nfe")
 def incorporar_nfe(req: IncorporarNfeRequest, request: Request, sessao: Sessao):
-    incorporados = 0
-    documento = f"NF-e {req.numero_nota or ''}".strip()
     with transacao_loja(sessao.id, escrita=True) as conn:
         autorizar(conn, sessao, ADMIN)
-        for item in req.produtos:
-            codigo = str(item.get("codigo", "")).strip()
-            nome = str(item.get("produto", "")).strip()
-            if not codigo or not nome:
-                continue
-            try:
-                valores = (
-                    float(item.get("quantidade_real", item.get("quantidade", 0))),
-                    float(item.get("custo_unitario_final", item.get("custo_unitario_original", 0))),
-                    float(item.get("preco_revenda_unitario", 0)),
-                )
-                if not all(math.isfinite(v) for v in valores):
-                    raise ValueError
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise HTTPException(422, detail=f"Quantidade, custo ou preço inválido para {codigo}.") from exc
-            quantidade, custo, preco = (max(0.0, v) for v in valores)
-            fornecedor = str(item.get("fornecedor", "")).strip()
-            produto = conn.execute(
-                "SELECT * FROM estoque_produtos WHERE codigo = ? AND usuario_id = ?", (codigo, sessao.id)
-            ).fetchone()
-            if produto:
-                conn.execute(
-                    """UPDATE estoque_produtos SET custo_unitario = ?, preco_venda = ?, fornecedor_ultimo = ?,
-                           arquivado_em = NULL
-                       WHERE id = ? AND usuario_id = ?""",
-                    (custo or produto["custo_unitario"], preco or produto["preco_venda"],
-                     fornecedor or produto["fornecedor_ultimo"], produto["id"], sessao.id),
-                )
-            else:
-                data = agora_utc()
-                produto_id = inserir_id(
-                    conn,
-                    """INSERT INTO estoque_produtos (
-                        codigo, produto, unidade, custo_unitario, preco_venda, fornecedor_ultimo,
-                        usuario_id, criado_em, atualizado_em
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (codigo, nome, str(item.get("unidade") or "UN").strip(), custo, preco,
-                     fornecedor, sessao.id, data, data),
-                )
-                produto = {"id": produto_id, "produto": nome, "codigo": codigo, "quantidade_atual": 0}
-            registrar_movimento(
-                conn, sessao, produto, "ENTRADA", quantidade, novo_saldo(saldo(produto), quantidade),
-                "Incorporação de NF-e", documento, ip_cliente(request), acao="INCORPORACAO_ESTOQUE",
+        return incorporar_itens(conn, req, request, sessao)
+
+
+def incorporar_itens(conn, req, request, sessao):
+    incorporados = 0
+    documento = f"NF-e {req.numero_nota or ''}".strip()
+    for item in req.produtos:
+        codigo = str(item.get("codigo", "")).strip()
+        nome = str(item.get("produto", "")).strip()
+        if not codigo or not nome:
+            continue
+        try:
+            valores = (
+                float(item.get("quantidade_real", item.get("quantidade", 0))),
+                float(item.get("custo_unitario_final", item.get("custo_unitario_original", 0))),
+                float(item.get("preco_revenda_unitario", 0)),
             )
-            incorporados += 1
+            if not all(math.isfinite(v) for v in valores):
+                raise ValueError
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise HTTPException(422, detail=f"Quantidade, custo ou preço inválido para {codigo}.") from exc
+        quantidade, custo, preco = (max(0.0, v) for v in valores)
+        fornecedor = str(item.get("fornecedor", "")).strip()
+        produto = conn.execute(
+            "SELECT * FROM estoque_produtos WHERE codigo = ? AND usuario_id = ?", (codigo, sessao.id)
+        ).fetchone()
+        if produto:
+            conn.execute(
+                """UPDATE estoque_produtos SET custo_unitario = ?, preco_venda = ?, fornecedor_ultimo = ?,
+                       arquivado_em = NULL
+                   WHERE id = ? AND usuario_id = ?""",
+                (custo or produto["custo_unitario"], preco or produto["preco_venda"],
+                 fornecedor or produto["fornecedor_ultimo"], produto["id"], sessao.id),
+            )
+        else:
+            data = agora_utc()
+            produto_id = inserir_id(
+                conn,
+                """INSERT INTO estoque_produtos (
+                    codigo, produto, unidade, custo_unitario, preco_venda, fornecedor_ultimo,
+                    usuario_id, criado_em, atualizado_em
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (codigo, nome, str(item.get("unidade") or "UN").strip(), custo, preco,
+                 fornecedor, sessao.id, data, data),
+            )
+            produto = {"id": produto_id, "produto": nome, "codigo": codigo, "quantidade_atual": 0}
+        registrar_movimento(
+            conn, sessao, produto, "ENTRADA", quantidade, novo_saldo(saldo(produto), quantidade),
+            "Incorporação de NF-e", documento, ip_cliente(request), acao="INCORPORACAO_ESTOQUE",
+        )
+        incorporados += 1
     return {
         "message": f"{incorporados} produto(s) incorporado(s) ao estoque com sucesso!",
         "total_incorporados": incorporados,

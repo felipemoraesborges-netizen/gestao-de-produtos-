@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import ConfirmModal from '../components/ConfirmModal';
 import {
+  authFetch,
   getEstoque,
   saveEstoqueItem,
   deleteEstoqueItem,
@@ -35,6 +36,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
   const admin = perfil === 'administrador';
   const podeMovimentar = admin || perfil === 'estoquista';
   const podeVender = admin || perfil === 'vendedor';
+  const [lancandoNota, setLancandoNota] = useState(false);
   const [loading, setLoading] = useState(true);
   const [produtos, setProdutos] = useState([]);
   const [resumo, setResumo] = useState(null);
@@ -109,6 +111,27 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
       window.removeEventListener('focus', atualizar);
     };
   }, [fetchEstoque]);
+
+  async function lancarNota(event) {
+    const arquivo = event.target.files?.[0];
+    event.target.value = '';
+    if (!arquivo) return;
+    setLancandoNota(true);
+    try {
+      const form = new FormData();
+      form.append('arquivo', arquivo);
+      const resposta = await authFetch('/api/estoque/lancar-nota', { method: 'POST', body: form });
+      if (resposta.status === 413) throw new Error('O arquivo excede o tamanho permitido.');
+      const dados = await resposta.json();
+      if (!resposta.ok) throw new Error(dados.detail || 'Falha ao lançar a nota.');
+      showToast(dados.message, 'success');
+      await fetchEstoque(false);
+    } catch (erro) {
+      showToast(erro.message, 'error');
+    } finally {
+      setLancandoNota(false);
+    }
+  }
 
   function abrirVenda(item) {
     setVenda({ produto: item, chave: window.crypto.randomUUID() });
@@ -308,6 +331,10 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
 
         <div className="flex items-center gap-3">
           <button type="button" onClick={() => fetchEstoque(false)} className={secundario}>Atualizar saldo</button>
+          {podeMovimentar && <label className={primario}>
+            {lancandoNota ? 'Lançando…' : 'Lançar NF-e (XML)'}
+            <input type="file" accept=".xml" className="sr-only" disabled={lancandoNota} onChange={lancarNota} />
+          </label>}
           {onNavigateToReports && (
             <button
               onClick={onNavigateToReports}

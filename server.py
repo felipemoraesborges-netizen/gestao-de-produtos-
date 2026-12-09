@@ -614,6 +614,42 @@ def change_password(
 # ==========================================
 # 8. ENDPOINTS DE NF-E COM UPLOAD SEGURO
 # ==========================================
+@app.post("/api/estoque/lancar-nota")
+async def lancar_nota(request: Request, sessao: lojas.Sessao, arquivo: UploadFile = File(...)):
+    conteudo = await arquivo.read(security.MAX_UPLOAD_BYTES + 1)
+    security.validar_conteudo_xml(conteudo)
+    try:
+        root = ET.fromstring(conteudo, forbid_dtd=True)
+    except (ET.ParseError, DefusedXmlException) as exc:
+        raise HTTPException(422, "XML de NF-e inválido.") from exc
+    chave = obter_chave_acesso(root)
+    itens = localizar_produtos(root, ["ICMS ST", "FCP ST", "IPI", "II"])
+    if not chave or not itens:
+        raise HTTPException(422, "Informe uma NF-e com chave de acesso e produtos.")
+    if any(not item["codigo"] or not item["produto"] or item["quantidade"] <= 0 for item in itens):
+        raise HTTPException(422, "Confira os códigos e quantidades dos produtos da nota.")
+    nota = obter_metadados_nfe(root)
+    nome = f"u{sessao.id}_NFe_{chave}.xml"
+    for item in itens:
+        item["fornecedor"] = nota["fornecedor"]
+    with lojas.transacao_loja(sessao.id, escrita=True) as conn:
+        lojas.autorizar(conn, sessao, lojas.ADMIN, "estoquista")
+        campos = dict(nota, chave_acesso=chave, arquivo_salvo=nome, usuario_id=sessao.id,
+                      arquivo_original=security.sanitizar_nome_arquivo(arquivo.filename or nome),
+                      data_importacao=datetime.now().strftime("%d/%m/%Y %H:%M"))
+        if security.USE_POSTGRES:
+            campos["xml_original"] = conteudo
+        cursor = conn.execute(
+            f"INSERT INTO historico_nfe ({', '.join(campos)}) VALUES ({', '.join('?' for _ in campos)}) "
+            "ON CONFLICT (usuario_id, chave_acesso) DO NOTHING", tuple(campos.values()))
+        if not cursor.rowcount:
+            raise HTTPException(409, "Esta NF-e já consta no histórico da loja. Confira as movimentações antes de lançar outra entrada.")
+        if not security.USE_POSTGRES:
+            (Path(PASTA_XMLS_PROCESSADOS) / nome).write_bytes(conteudo)
+        entrada = estoque_loja.IncorporarNfeRequest(produtos=itens, numero_nota=nota["numero"])
+        return estoque_loja.incorporar_itens(conn, entrada, request, sessao)
+
+
 @app.post("/api/nfe/upload")
 async def upload_xmls(
     request: Request,
