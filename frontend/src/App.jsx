@@ -75,7 +75,9 @@ export default function App() {
   const [lojaId, setLojaId] = useState(null);
   const [erroLojas, setErroLojas] = useState('');
   const consultaLojas = useRef(null);
-  const loja = contextoLojas?.lojas.find((item) => item.id === (lojaId ?? user?.id));
+  const selecaoAtual = useRef(null);
+  const usuarioId = user?.id;
+  const loja = contextoLojas?.lojas.find((item) => item.id === lojaId);
   const idLojaAtiva = loja?.id;
   const perfilLoja = loja?.perfil;
   const administrador = loja?.perfil === 'administrador';
@@ -110,11 +112,15 @@ export default function App() {
   }, []);
 
   const trocarLoja = useCallback((id) => {
+    selecaoAtual.current = id;
+    try {
+      localStorage.setItem(`gestao_loja_${usuarioId}`, String(id));
+    } catch { /* A seleção da sessão continua disponível. */ }
     setLojaAtiva(id);
     setLojaId(id);
     setAlertaEstoqueCount(0);
     setActiveTab('inventory');
-  }, []);
+  }, [usuarioId]);
 
   const sincronizarLojas = useCallback(async () => {
     consultaLojas.current?.abort();
@@ -123,13 +129,28 @@ export default function App() {
     try {
       const contexto = await listarLojas(controller.signal);
       if (controller.signal.aborted) return;
+      let preferida = selecaoAtual.current;
+      if (preferida === null) {
+        try {
+          preferida = Number(localStorage.getItem(`gestao_loja_${usuarioId}`));
+        } catch { /* Usar as lojas retornadas pela sessão. */ }
+      }
+      const compartilhadas = contexto.lojas.filter(item => item.id !== usuarioId);
+      const escolhida = contexto.lojas.find(item => item.id === preferida)
+        ?? (compartilhadas.length === 1 ? compartilhadas[0] : null)
+        ?? (contexto.lojas.length === 1 ? contexto.lojas[0] : null);
+      const id = escolhida?.id ?? null;
+      if (!id) setActiveTab('team');
+      selecaoAtual.current = id;
+      setLojaAtiva(id);
+      setLojaId(id);
       setContextoLojas(contexto);
       setErroLojas('');
       return contexto;
     } catch (error) {
       if (!controller.signal.aborted) setErroLojas(error.message);
     }
-  }, []);
+  }, [usuarioId]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -144,13 +165,6 @@ export default function App() {
       window.removeEventListener('loja:acesso-alterado', sincronizarLojas);
     };
   }, [user?.id, sincronizarLojas]);
-
-  useEffect(() => {
-    if (user && contextoLojas && lojaId !== null && !loja) {
-      trocarLoja(user.id);
-      showToast('Seu acesso à loja mudou.', 'warning');
-    }
-  }, [contextoLojas, lojaId, loja, user, trocarLoja, showToast]);
 
   // Buscar alertas de estoque para badge na Navbar
   const fetchAlertasEstoque = useCallback(async () => {
@@ -479,7 +493,8 @@ export default function App() {
   useEffect(() => {
     const handleAuthExpired = () => {
       consultaLojas.current?.abort();
-      setLojaAtiva(null);
+      selecaoAtual.current = null;
+    setLojaAtiva(null);
       setLojaId(null);
       setContextoLojas(null);
       setUser(null);
@@ -495,6 +510,7 @@ export default function App() {
   const handleLogout = async () => {
     await logoutUser();
     consultaLojas.current?.abort();
+    selecaoAtual.current = null;
     setLojaAtiva(null);
     setLojaId(null);
     setContextoLojas(null);
