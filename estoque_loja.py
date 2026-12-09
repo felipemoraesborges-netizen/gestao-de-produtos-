@@ -228,7 +228,7 @@ def movimentar_estoque(req: MovimentacaoRequest, request: Request, sessao: Sessa
 @router.post("/estoque/incorporar-nfe")
 def incorporar_nfe(req: IncorporarNfeRequest, request: Request, sessao: Sessao):
     with transacao_loja(sessao.id, escrita=True) as conn:
-        autorizar(conn, sessao, ADMIN)
+        autorizar(conn, sessao, ADMIN, "estoquista")
         return incorporar_itens(conn, req, request, sessao)
 
 

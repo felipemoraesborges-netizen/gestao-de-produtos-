@@ -82,7 +82,8 @@ export default function App() {
   const perfilLoja = loja?.perfil;
   const administrador = loja?.perfil === 'administrador';
   const podeVender = administrador || loja?.perfil === 'vendedor';
-  const aba = (!administrador && ['pricing', 'reports', 'history', 'audit'].includes(activeTab)) ||
+  const aba = (!administrador && ['reports', 'audit'].includes(activeTab)) ||
+    (!administrador && perfilLoja !== 'estoquista' && ['pricing', 'history'].includes(activeTab)) ||
     (!podeVender && activeTab === 'sales') ? 'inventory' : activeTab;
   const [toast, setToast] = useState(null);
   const [alertaEstoqueCount, setAlertaEstoqueCount] = useState(0);
@@ -112,6 +113,9 @@ export default function App() {
   }, []);
 
   const trocarLoja = useCallback((id) => {
+    setProdutos([]);
+    setResumo(null);
+    setUnidadesPorEmbalagem({});
     selecaoAtual.current = id;
     try {
       localStorage.setItem(`gestao_loja_${usuarioId}`, String(id));
@@ -434,8 +438,13 @@ export default function App() {
     }
     try {
       const numeroNota = produtos[0]?.numero_nota || '';
+      const calculo = await calculateMetrics({
+        produtos, markup, custo_adicional_unitario: custoAdicional,
+        impostos_selecionados: selectedTaxes, unidades_por_embalagem: unidadesPorEmbalagem,
+      });
+      if (selecaoAtual.current !== idLojaAtiva) return;
       const res = await incorporarNfeAoEstoque({
-        produtos,
+        produtos: calculo.produtos,
         usuario_id: user?.id,
         usuario_nome: user?.nome,
         numero_nota: numeroNota,

@@ -33,7 +33,7 @@ export async function authFetch(url, options = {}) {
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  if (lojaAtiva && /^\/api\/(estoque|vendas|relatorios|auditoria|lojas\/equipe|lojas\/convites)(?:[/?]|$)/.test(url)) {
+  if (lojaAtiva && /^\/api\/(nfe|estoque|vendas|relatorios|auditoria|lojas\/equipe|lojas\/convites)(?:[/?]|$)/.test(url)) {
     headers.set('X-Loja-Id', String(lojaAtiva));
   }
 

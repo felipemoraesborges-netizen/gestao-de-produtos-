@@ -192,6 +192,7 @@ def registrar_auditoria(
     acao: str,
     detalhes: str,
     ip: str = "127.0.0.1",
+    loja_id: Optional[int] = None,
 ) -> None:
     """Registra uma ação segura na trilha de auditoria sem gravar dados sensíveis."""
     try:
@@ -201,7 +202,7 @@ def registrar_auditoria(
                 INSERT INTO trilha_auditoria (
                     loja_id, usuario_id, usuario_nome, acao, detalhes, ip, data_hora, ocorrido_em
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (usuario_id, usuario_id, usuario_nome or "Sistema", acao, detalhes, ip, data, data))
+            """, (loja_id or usuario_id, usuario_id, usuario_nome or "Sistema", acao, detalhes, ip, data, data))
     except Exception as e:
         print(f"[Auditoria] Falha ao registrar evento: {e}")
 
@@ -650,12 +651,18 @@ async def lancar_nota(request: Request, sessao: lojas.Sessao, arquivo: UploadFil
         return estoque_loja.incorporar_itens(conn, entrada, request, sessao)
 
 
+def usuario_precificacao(sessao: lojas.Sessao):
+    with lojas.transacao_loja(sessao.id) as conn:
+        lojas.autorizar(conn, sessao, lojas.ADMIN, "estoquista")
+    return {**sessao.usuario, "loja_id": sessao.id}
+
+
 @app.post("/api/nfe/upload")
 async def upload_xmls(
     request: Request,
     files: List[UploadFile] = File(...),
     impostos_selecionados: Optional[str] = Form("[\"ICMS ST\", \"FCP ST\", \"IPI\", \"II\"]"),
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(usuario_precificacao),
 ):
     ip = request.client.host if request.client else "127.0.0.1"
 
@@ -674,7 +681,7 @@ async def upload_xmls(
     # Carrega histórico exclusivo do usuário autenticado
     conn = security.get_db_connection(DB_PATH)
     cursor = conn.cursor()
-    cursor.execute("SELECT chave_acesso FROM historico_nfe WHERE usuario_id = ?", (current_user["id"],))
+    cursor.execute("SELECT chave_acesso FROM historico_nfe WHERE usuario_id = ?", (current_user["loja_id"],))
     chaves_usuario = {row["chave_acesso"] for row in cursor.fetchall()}
     conn.close()
 
@@ -728,7 +735,7 @@ async def upload_xmls(
         todos_produtos.extend(produtos)
 
         if chave_acesso:
-            nome_salvo = nome_arquivo_padronizado(chave_acesso, metadados, current_user["id"])
+            nome_salvo = nome_arquivo_padronizado(chave_acesso, metadados, current_user["loja_id"])
             if not security.USE_POSTGRES:
                 caminho_salvo = os.path.join(PASTA_XMLS_PROCESSADOS, nome_salvo)
                 with open(caminho_salvo, "wb") as f_out:
@@ -745,7 +752,7 @@ async def upload_xmls(
                 "arquivo_original": nome_original_sanitizado,
                 "arquivo_salvo": nome_salvo,
                 "data_importacao": datetime.now().strftime("%d/%m/%Y %H:%M"),
-                "usuario_id": current_user["id"],
+                "usuario_id": current_user["loja_id"],
             }
 
             conn = security.get_db_connection(DB_PATH)
@@ -782,7 +789,7 @@ async def upload_xmls(
             current_user["nome"],
             "IMPORTACAO_NFE",
             f"Importação de {len(notas_processadas)} NF-e(s) e {len(todos_produtos)} produto(s) localizado(s).",
-            ip,
+            ip, loja_id=current_user["loja_id"],
         )
 
     return {
@@ -813,7 +820,7 @@ async def save_xml_part(
     arquivo: int,
     parte: int,
     request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(usuario_precificacao),
 ):
     if not security.USE_POSTGRES:
         raise HTTPException(status_code=404, detail="Envio em partes indisponível.")
@@ -841,7 +848,7 @@ async def finish_xml_upload(
     lote: UUID,
     req: XmlUploadBatch,
     request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(usuario_precificacao),
 ):
     if not security.USE_POSTGRES:
         raise HTTPException(status_code=404, detail="Envio em partes indisponível.")
@@ -873,7 +880,7 @@ async def finish_xml_upload(
 
 
 @app.post("/api/nfe/calculate")
-def recalculate(req: CalculoRequest, current_user: Dict[str, Any] = Depends(security.get_current_user)):
+def recalculate(req: CalculoRequest, current_user: Dict[str, Any] = Depends(usuario_precificacao)):
     return calcular_precificacao(req)
 
 
@@ -957,7 +964,7 @@ def calcular_precificacao(req: CalculoRequest):
 
 
 @app.get("/api/nfe/history")
-def get_history(current_user: Dict[str, Any] = Depends(security.get_current_user)):
+def get_history(current_user: Dict[str, Any] = Depends(usuario_precificacao)):
     # Isolamento estrito de dados por usuário autenticado
     conn = security.get_db_connection(DB_PATH)
     cursor = conn.cursor()
@@ -968,7 +975,7 @@ def get_history(current_user: Dict[str, Any] = Depends(security.get_current_user
         WHERE usuario_id = ? 
         ORDER BY substr(data_importacao, 7, 4) DESC, substr(data_importacao, 4, 2) DESC,
                  substr(data_importacao, 1, 2) DESC, substr(data_importacao, 12) DESC
-    """, (current_user["id"],))
+    """, (current_user["loja_id"],))
     notas = [dict(r) for r in cursor.fetchall()]
     conn.close()
     return {"notas": notas}
@@ -1064,10 +1071,10 @@ def carregar_ajustes_historico(conn, nota, produtos, usuario) -> AjustesNotaRequ
 @app.get("/api/nfe/history/{chave_acesso}")
 def get_invoice_details(
     chave_acesso: str,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(usuario_precificacao),
 ):
     with closing(security.get_db_connection(DB_PATH)) as conn:
-        nota = obter_nota_historico(conn, chave_acesso, current_user["id"])
+        nota = obter_nota_historico(conn, chave_acesso, current_user["loja_id"])
         produtos = carregar_itens_historico(nota)
         ajustes = carregar_ajustes_historico(conn, nota, produtos, current_user) if produtos else None
 
@@ -1089,9 +1096,9 @@ def save_invoice_pricing(
     chave_acesso: str,
     req: AjustesNotaRequest,
     request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(usuario_precificacao),
 ):
-    usuario_id = current_user["id"]
+    usuario_id = current_user["loja_id"]
     with closing(security.get_db_connection(DB_PATH)) as conn:
         nota = obter_nota_historico(conn, chave_acesso, usuario_id)
         produtos = carregar_itens_historico(nota)
@@ -1110,11 +1117,11 @@ def save_invoice_pricing(
         conn.commit()
 
     registrar_auditoria(
-        usuario_id,
+        current_user["id"],
         current_user["nome"],
         "EDICAO_NFE",
         f"Ajustes de precificação salvos para a NF-e Nº {nota['numero']}.",
-        request.client.host if request.client else "127.0.0.1",
+        request.client.host if request.client else "127.0.0.1", loja_id=usuario_id,
     )
     return {"message": "Ajustes de precificação salvos nesta nota."}
 
@@ -1123,7 +1130,7 @@ def save_invoice_pricing(
 def export_csv(
     produtos: List[Dict[str, Any]],
     request: Request,
-    current_user: Dict[str, Any] = Depends(security.get_current_user),
+    current_user: Dict[str, Any] = Depends(usuario_precificacao),
 ):
     df = pd.DataFrame(produtos)
     mapeamento_colunas = {
@@ -1160,7 +1167,7 @@ def export_csv(
     df_export.to_csv(csv_buffer, index=False, sep=";", decimal=",", encoding="utf-8-sig")
 
     ip = request.client.host if request and request.client else "127.0.0.1"
-    registrar_auditoria(current_user["id"], current_user["nome"], "EXPORTACAO_CSV_PRECIFICACAO", f"Planilha de {len(produtos)} item(ns) gerada.", ip)
+    registrar_auditoria(current_user["id"], current_user["nome"], "EXPORTACAO_CSV_PRECIFICACAO", f"Planilha de {len(produtos)} item(ns) gerada.", ip, loja_id=current_user["loja_id"])
 
     return Response(
         content=csv_buffer.getvalue().encode("utf-8-sig"),

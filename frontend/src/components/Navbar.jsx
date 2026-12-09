@@ -10,11 +10,11 @@ export default function Navbar({
 }) {
   const admin = loja?.perfil === 'administrador';
   const tabs = [
-    admin && ['pricing', 'Precificação', Sparkles],
+    (admin || loja?.perfil === 'estoquista') && ['pricing', 'Precificação', Sparkles],
     loja && ['inventory', 'Estoque', Boxes, alertaEstoqueCount],
     (admin || loja?.perfil === 'vendedor') && ['sales', 'Vendas', ShoppingCart],
     admin && ['reports', 'Relatórios', BarChart3],
-    admin && ['history', 'Histórico NF-e', FileText],
+    (admin || loja?.perfil === 'estoquista') && ['history', 'Histórico NF-e', FileText],
     admin && ['audit', 'Auditoria', ShieldCheck],
     ['team', 'Minha loja', Users, convites],
   ].filter(Boolean);
