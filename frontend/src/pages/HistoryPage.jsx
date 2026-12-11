@@ -75,7 +75,7 @@ export default function HistoryPage({ user, showToast }) {
             placeholder="Buscar por número, fornecedor ou CNPJ..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10 pr-4 py-2.5 bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 w-full sm:w-80 shadow-sm text-slate-700 dark:text-zinc-200 placeholder:text-slate-400 dark:placeholder:text-zinc-500"
+            className="pl-10 pr-4 py-2.5 bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 w-full sm:w-80 shadow-sm text-slate-700 dark:text-zinc-200 placeholder:text-slate-600 dark:placeholder:text-zinc-400"
           />
         </div>
       </div>

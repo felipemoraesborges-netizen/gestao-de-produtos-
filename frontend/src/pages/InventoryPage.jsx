@@ -529,7 +529,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
             placeholder="Buscar por código, produto ou fornecedor..."
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
-            className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs text-slate-700 outline-none transition-all"
+            className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs text-black placeholder:text-slate-600 outline-none transition-all"
           />
           {busca && (
             <button
@@ -754,7 +754,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                     required
                     value={itemForm.codigo}
                     onChange={(e) => setItemForm({ ...itemForm, codigo: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs font-mono outline-none"
+                    className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs font-mono outline-none"
                     placeholder="Ex: PROD01"
                   />
                 </div>
@@ -767,7 +767,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                     required
                     value={itemForm.produto}
                     onChange={(e) => setItemForm({ ...itemForm, produto: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
+                    className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
                     placeholder="Ex: Parafuso Sextavado 8mm"
                   />
                 </div>
@@ -782,7 +782,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                     type="text"
                     value={itemForm.unidade}
                     onChange={(e) => setItemForm({ ...itemForm, unidade: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
+                    className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
                     placeholder="UN, CX, KG"
                   />
                 </div>
@@ -797,7 +797,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                     placeholder="0"
                     value={itemForm.quantidade_atual}
                     onChange={(e) => setItemForm({ ...itemForm, quantidade_atual: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none font-bold"
+                    className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none font-bold"
                   />
                 </div>}
                 <div>
@@ -809,7 +809,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                     step="any"
                     value={itemForm.estoque_minimo}
                     onChange={(e) => setItemForm({ ...itemForm, estoque_minimo: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none text-amber-600 font-bold"
+                    className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none font-bold"
                   />
                 </div>
               </div>
@@ -824,7 +824,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                     step="0.01"
                     value={itemForm.custo_unitario}
                     onChange={(e) => setItemForm({ ...itemForm, custo_unitario: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
+                    className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
                   />
                 </div>
                 <div>
@@ -836,7 +836,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                     step="0.01"
                     value={itemForm.preco_venda}
                     onChange={(e) => setItemForm({ ...itemForm, preco_venda: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none font-bold text-emerald-700"
+                    className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none font-bold"
                   />
                 </div>
               </div>
@@ -850,7 +850,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                     type="text"
                     value={itemForm.fornecedor_ultimo}
                     onChange={(e) => setItemForm({ ...itemForm, fornecedor_ultimo: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
+                    className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
                     placeholder="Nome da distribuidora..."
                   />
                 </div>
@@ -862,7 +862,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                     type="text"
                     value={itemForm.categoria}
                     onChange={(e) => setItemForm({ ...itemForm, categoria: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
+                    className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
                     placeholder="Geral, Ferragens, Eletrônicos..."
                   />
                 </div>
