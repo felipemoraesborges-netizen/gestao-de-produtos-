@@ -968,7 +968,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                   required
                   value={movForm.quantidade}
                   onChange={(e) => setMovForm({ ...movForm, quantidade: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-sm font-black outline-none"
+                  className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-sm font-black outline-none"
                   placeholder="0.00"
                 />
               </div>
@@ -1013,7 +1013,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                   maxLength={200}
                   value={movForm.motivo}
                   onChange={(e) => setMovForm({ ...movForm, motivo: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
+                  className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none"
                   placeholder="Ex: Venda avulsa, Devolução, Perda/Avaria..."
                 />
               </div>
@@ -1027,7 +1027,7 @@ export default function InventoryPage({ perfil, showToast, onNavigateToReports }
                   type="text"
                   value={movForm.documento_ref}
                   onChange={(e) => setMovForm({ ...movForm, documento_ref: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none font-mono"
+                  className="w-full px-3 py-2 text-black placeholder:text-slate-600 bg-slate-50 border border-slate-200 focus:bg-white focus:border-brand-500 rounded-xl text-xs outline-none font-mono"
                   placeholder="Ex: Pedido #1234, NF-e 450..."
                 />
               </div>
