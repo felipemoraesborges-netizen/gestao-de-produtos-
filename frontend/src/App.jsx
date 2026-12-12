@@ -15,6 +15,8 @@ import ProfilePage from './pages/ProfilePage';
 import InventoryPage from './pages/InventoryPage';
 import ReportsPage from './pages/ReportsPage';
 import AuditPage from './pages/AuditPage';
+import MinhaLojaPage from './pages/MinhaLojaPage';
+import VendasPage from './pages/VendasPage';
 
 import {
   updateUserProfile,
@@ -23,7 +25,8 @@ import {
   downloadCalculatedCsv,
   incorporarNfeAoEstoque,
   getEstoque,
-  logAuditoriaFrontend,
+  listarLojas,
+  setLojaAtiva,
   logoutUser,
 } from './services/api';
 
@@ -68,6 +71,20 @@ export default function App() {
 
   // 3. Navigation State
   const [activeTab, setActiveTab] = useState('pricing');
+  const [contextoLojas, setContextoLojas] = useState(null);
+  const [lojaId, setLojaId] = useState(null);
+  const [erroLojas, setErroLojas] = useState('');
+  const consultaLojas = useRef(null);
+  const selecaoAtual = useRef(null);
+  const usuarioId = user?.id;
+  const loja = contextoLojas?.lojas.find((item) => item.id === lojaId);
+  const idLojaAtiva = loja?.id;
+  const perfilLoja = loja?.perfil;
+  const administrador = loja?.perfil === 'administrador';
+  const podeVender = administrador || loja?.perfil === 'vendedor';
+  const aba = (!administrador && ['reports', 'audit'].includes(activeTab)) ||
+    (!administrador && perfilLoja !== 'estoquista' && ['pricing', 'history'].includes(activeTab)) ||
+    (!podeVender && activeTab === 'sales') ? 'inventory' : activeTab;
   const [toast, setToast] = useState(null);
   const [alertaEstoqueCount, setAlertaEstoqueCount] = useState(0);
 
@@ -95,18 +112,76 @@ export default function App() {
     setToast({ message, type });
   }, []);
 
+  const trocarLoja = useCallback((id) => {
+    setProdutos([]);
+    setResumo(null);
+    setUnidadesPorEmbalagem({});
+    selecaoAtual.current = id;
+    try {
+      localStorage.setItem(`gestao_loja_${usuarioId}`, String(id));
+    } catch { /* A seleção da sessão continua disponível. */ }
+    setLojaAtiva(id);
+    setLojaId(id);
+    setAlertaEstoqueCount(0);
+    setActiveTab('inventory');
+  }, [usuarioId]);
+
+  const sincronizarLojas = useCallback(async () => {
+    consultaLojas.current?.abort();
+    const controller = new AbortController();
+    consultaLojas.current = controller;
+    try {
+      const contexto = await listarLojas(controller.signal);
+      if (controller.signal.aborted) return;
+      let preferida = selecaoAtual.current;
+      if (preferida === null) {
+        try {
+          preferida = Number(localStorage.getItem(`gestao_loja_${usuarioId}`));
+        } catch { /* Usar as lojas retornadas pela sessão. */ }
+      }
+      const compartilhadas = contexto.lojas.filter(item => item.id !== usuarioId);
+      const escolhida = contexto.lojas.find(item => item.id === preferida)
+        ?? (compartilhadas.length === 1 ? compartilhadas[0] : null)
+        ?? (contexto.lojas.length === 1 ? contexto.lojas[0] : null);
+      const id = escolhida?.id ?? null;
+      if (!id) setActiveTab('team');
+      selecaoAtual.current = id;
+      setLojaAtiva(id);
+      setLojaId(id);
+      setContextoLojas(contexto);
+      setErroLojas('');
+      return contexto;
+    } catch (error) {
+      if (!controller.signal.aborted) setErroLojas(error.message);
+    }
+  }, [usuarioId]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    sincronizarLojas();
+    const timer = window.setInterval(sincronizarLojas, 20000);
+    window.addEventListener('focus', sincronizarLojas);
+    window.addEventListener('loja:acesso-alterado', sincronizarLojas);
+    return () => {
+      consultaLojas.current?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', sincronizarLojas);
+      window.removeEventListener('loja:acesso-alterado', sincronizarLojas);
+    };
+  }, [user?.id, sincronizarLojas]);
+
   // Buscar alertas de estoque para badge na Navbar
   const fetchAlertasEstoque = useCallback(async () => {
-    if (!user) return;
+    if (!idLojaAtiva) return;
     try {
-      const res = await getEstoque(user.id);
+      const res = await getEstoque();
       if (res && res.resumo) {
         setAlertaEstoqueCount((res.resumo.itens_baixos || 0) + (res.resumo.itens_zerados || 0));
       }
     } catch {
       // Silencioso
     }
-  }, [user]);
+  }, [idLojaAtiva]);
 
   useEffect(() => {
     fetchAlertasEstoque();
@@ -363,8 +438,13 @@ export default function App() {
     }
     try {
       const numeroNota = produtos[0]?.numero_nota || '';
+      const calculo = await calculateMetrics({
+        produtos, markup, custo_adicional_unitario: custoAdicional,
+        impostos_selecionados: selectedTaxes, unidades_por_embalagem: unidadesPorEmbalagem,
+      });
+      if (selecaoAtual.current !== idLojaAtiva) return;
       const res = await incorporarNfeAoEstoque({
-        produtos,
+        produtos: calculo.produtos,
         usuario_id: user?.id,
         usuario_nome: user?.nome,
         numero_nota: numeroNota,
@@ -421,6 +501,11 @@ export default function App() {
   // Auto-logout se a sessão expirar
   useEffect(() => {
     const handleAuthExpired = () => {
+      consultaLojas.current?.abort();
+      selecaoAtual.current = null;
+    setLojaAtiva(null);
+      setLojaId(null);
+      setContextoLojas(null);
       setUser(null);
       setProdutos([]);
       setResumo(null);
@@ -432,15 +517,12 @@ export default function App() {
 
   // Logout handler
   const handleLogout = async () => {
-    if (user) {
-      logAuditoriaFrontend({
-        usuario_id: user.id,
-        usuario_nome: user.nome,
-        acao: 'LOGOUT',
-        detalhes: `Usuário '${user.usuario}' encerrou a sessão.`,
-      });
-    }
     await logoutUser();
+    consultaLojas.current?.abort();
+    selecaoAtual.current = null;
+    setLojaAtiva(null);
+    setLojaId(null);
+    setContextoLojas(null);
     setUser(null);
     setProdutos([]);
     setResumo(null);
@@ -462,9 +544,11 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 text-slate-800 dark:text-slate-100 flex flex-col transition-colors duration-200">
       {/* Top Navbar */}
       <Navbar
-        activeTab={activeTab}
+        activeTab={aba}
         setActiveTab={setActiveTab}
         user={user}
+        loja={loja}
+        convites={contextoLojas?.convites.length ?? 0}
         onLogout={handleLogout}
         alertaEstoqueCount={alertaEstoqueCount}
         theme={theme}
@@ -472,8 +556,14 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <main className="flex-1">
-        {activeTab === 'pricing' && (
+      <main className="flex-1" key={loja ? `${loja.id}:${loja.perfil}` : 'sem-loja'}>
+        {!loja && aba !== 'team' && aba !== 'profile' && (
+          <div className="max-w-7xl mx-auto px-4 py-8" role="status">
+            {erroLojas || 'Carregando lojas…'}
+            {erroLojas && <button className="ml-3 underline" onClick={sincronizarLojas}>Tentar novamente</button>}
+          </div>
+        )}
+        {loja && aba === 'pricing' && (
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
             
             {/* Onboarding Welcome Guide */}
@@ -534,30 +624,39 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'inventory' && (
+        {loja && aba === 'inventory' && (
           <InventoryPage
-            user={user}
+            perfil={perfilLoja}
             showToast={showToast}
-            onNavigateToReports={() => setActiveTab('reports')}
+            onNavigateToReports={administrador ? () => setActiveTab('reports') : undefined}
           />
         )}
 
-        {activeTab === 'reports' && (
+        {loja && aba === 'reports' && (
           <ReportsPage
             user={user}
             showToast={showToast}
           />
         )}
 
-        {activeTab === 'history' && (
+        {loja && aba === 'history' && (
           <HistoryPage user={user} showToast={showToast} />
         )}
 
-        {activeTab === 'audit' && (
-          <AuditPage user={user} showToast={showToast} />
+        {loja && aba === 'audit' && (
+          <AuditPage showToast={showToast} />
         )}
 
-        {activeTab === 'profile' && (
+        {loja && aba === 'sales' && (
+          <VendasPage administrador={administrador} onAbrirEstoque={() => setActiveTab('inventory')} showToast={showToast} />
+        )}
+
+        {aba === 'team' && (
+          <MinhaLojaPage loja={loja} contexto={contextoLojas} erro={erroLojas}
+            onRefresh={sincronizarLojas} onTrocarLoja={trocarLoja} showToast={showToast} />
+        )}
+
+        {aba === 'profile' && (
           <ProfilePage
             user={user}
             onUserUpdated={(updated) => setUser(updated)}

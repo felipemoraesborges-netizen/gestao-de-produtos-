@@ -68,3 +68,25 @@ Se desejar editar o código em tempo real:
    - Filtros instantâneos por categoria de evento e exportação da trilha em formato CSV.
 6. **📁 Histórico de NF-e**:
    - Consulta e filtragem instantânea de todas as notas fiscais importadas pela sua conta.
+
+## Publicação com Supabase e Vercel
+
+A Vercel compila o frontend e serve o FastAPI a partir da raiz do repositório. O modo local continua usando SQLite quando `DATABASE_URL` está ausente. O aplicativo React usa as mesmas rotas de API nos dois ambientes.
+
+1. Aplique a migração de `supabase/migrations` ao projeto de Gestão de Produtos. O backend usa o esquema privado `gestao_produtos`. Contas, senhas com hash e XMLs ficam no banco, acessados pela API autenticada.
+2. Em **Connect → Transaction pooler** no Supabase, copie a conexão PostgreSQL do projeto. Na Vercel, adicione `DATABASE_URL` como variável sensível do backend com a senha da conexão preenchida.
+3. Adicione `SECRET_KEY` como variável sensível da Vercel com uma chave aleatória de pelo menos 32 bytes, por exemplo gerada com `openssl rand -hex 32`. Use a mesma chave em todos os deploys do mesmo ambiente para manter os tokens válidos.
+4. Importe o repositório na Vercel com a pasta raiz padrão. Use o framework FastAPI e Node 22.12+ ou 24. O arquivo `pyproject.toml` define a compilação do frontend e a entrada `server:app`.
+5. Em um deploy de teste, confirme o cadastro e login, o envio de NF-e, a precificação, as movimentações de estoque e a exportação dos relatórios antes de promover para produção.
+
+A migração cria a estrutura no Supabase. Se houver registros em `banco_notas.db` ou arquivos em `xmls_processados/`, guarde uma cópia e migre esses dados à parte. As contas e notas locais permanecem na instalação que as criou.
+
+## Minha loja e equipe
+
+Em **Minha loja → Equipe e permissões**, o administrador cria um convite para o e-mail do funcionário e escolhe **Vendedor** ou **Estoquista**. O administrador compartilha o código exibido com o funcionário. Com seu próprio login, o funcionário abre **Convites recebidos** e informa o código para aceitar. O seletor **Loja em uso** permite voltar à loja pessoal ou escolher uma loja compartilhada.
+
+O vendedor confirma vendas na aba **Estoque** e consulta seus registros em **Vendas**. O estoquista registra entradas, conferências e ajustes em **Estoque**. O administrador consulta a autoria, o saldo anterior e o motivo de cada movimentação em **Auditoria**.
+
+Aplique a migração `20261208190257_equipe_permissoes.sql` antes de publicar a versão que usa equipes no Supabase. No SQLite, a atualização roda ao iniciar o FastAPI. Em ambos os bancos, cada conta existente continua administrando a própria loja e mantém os dados que já tinha.
+
+Para validar em SQLite, configure `DATABASE_PATH` para um arquivo temporário e execute `python -m unittest test_lojas test_security_suite`. Para repetir o fluxo da equipe no PostgreSQL, aplique as migrações a um banco descartável local, configure `DATABASE_URL` e `GESTAO_TESTAR_POSTGRES=1` e execute `python -m unittest test_lojas`.

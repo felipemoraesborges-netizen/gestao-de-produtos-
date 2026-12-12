@@ -90,7 +90,7 @@ export default function ProfilePage({ user, onUserUpdated, showToast }) {
   };
 
   const inputClass =
-    'w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-slate-800 dark:text-zinc-100 text-xs font-semibold placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:ring-2 focus:ring-brand-500 focus:outline-none transition-colors';
+    'w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-slate-800 dark:text-zinc-100 text-xs font-semibold placeholder:text-slate-600 dark:placeholder:text-zinc-400 focus:ring-2 focus:ring-brand-500 focus:outline-none transition-colors';
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8">

@@ -148,7 +148,7 @@ export default function AuthPage({ onLoginSuccess, showToast }) {
                     placeholder="Seu usuário ou e-mail"
                     value={identificador}
                     onChange={(e) => setIdentificador(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2.5 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all"
+                    className="w-full pl-10 pr-4 py-2.5 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all"
                   />
                 </div>
               </div>
@@ -165,7 +165,7 @@ export default function AuthPage({ onLoginSuccess, showToast }) {
                     placeholder="••••••••"
                     value={senha}
                     onChange={(e) => setSenha(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2.5 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all"
+                    className="w-full pl-10 pr-4 py-2.5 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all"
                   />
                 </div>
               </div>
@@ -192,7 +192,7 @@ export default function AuthPage({ onLoginSuccess, showToast }) {
                   placeholder="ex: Felipe Moraes"
                   value={nome}
                   onChange={(e) => setNome(e.target.value)}
-                  className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                  className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
                 />
               </div>
 
@@ -209,7 +209,7 @@ export default function AuthPage({ onLoginSuccess, showToast }) {
                     placeholder="ex: felipe.moraes"
                     value={usuario}
                     onChange={(e) => setUsuario(e.target.value.toLowerCase().replace(/\s+/g, ''))}
-                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
                   />
                   <span className="text-[10px] text-slate-400 block mt-0.5">Sem espaços ou acentos</span>
                 </div>
@@ -223,7 +223,7 @@ export default function AuthPage({ onLoginSuccess, showToast }) {
                     placeholder="seu.email@empresa.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
                   />
                 </div>
               </div>
@@ -238,7 +238,7 @@ export default function AuthPage({ onLoginSuccess, showToast }) {
                     placeholder="Nome da empresa"
                     value={empresa}
                     onChange={(e) => setEmpresa(e.target.value)}
-                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
                   />
                 </div>
                 <div>
@@ -250,7 +250,7 @@ export default function AuthPage({ onLoginSuccess, showToast }) {
                     placeholder="ex: Gestor de Compras"
                     value={cargo}
                     onChange={(e) => setCargo(e.target.value)}
-                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
                   />
                 </div>
               </div>
@@ -266,7 +266,7 @@ export default function AuthPage({ onLoginSuccess, showToast }) {
                     placeholder="Ex: Minha@Senha2026"
                     value={senhaCad}
                     onChange={(e) => setSenhaCad(e.target.value)}
-                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
                   />
                 </div>
                 <div>
@@ -279,7 +279,7 @@ export default function AuthPage({ onLoginSuccess, showToast }) {
                     placeholder="Repita a senha"
                     value={senhaConf}
                     onChange={(e) => setSenhaConf(e.target.value)}
-                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                    className="w-full px-3.5 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
                   />
                 </div>
               </div>

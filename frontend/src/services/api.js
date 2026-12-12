@@ -1,4 +1,9 @@
 const API_BASE = '/api';
+let lojaAtiva = null;
+
+export function setLojaAtiva(id) {
+  lojaAtiva = id;
+}
 
 // Token Management
 export function getAccessToken() {
@@ -28,6 +33,9 @@ export async function authFetch(url, options = {}) {
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
+  if (lojaAtiva && /^\/api\/(nfe|estoque|vendas|relatorios|auditoria|lojas\/equipe|lojas\/convites)(?:[/?]|$)/.test(url)) {
+    headers.set('X-Loja-Id', String(lojaAtiva));
+  }
 
   let res = await fetch(url, { ...options, headers });
 
@@ -47,7 +55,7 @@ export async function authFetch(url, options = {}) {
           setTokens(refreshData.access_token, refreshData.refresh_token);
 
           // Retry original request with newly refreshed token
-          const retryHeaders = new Headers(options.headers || {});
+          const retryHeaders = new Headers(headers);
           retryHeaders.set('Authorization', `Bearer ${refreshData.access_token}`);
           res = await fetch(url, { ...options, headers: retryHeaders });
         } else {
@@ -55,6 +63,7 @@ export async function authFetch(url, options = {}) {
           window.dispatchEvent(new CustomEvent('auth:expired'));
         }
       } catch (err) {
+        if (options.signal?.aborted) throw err;
         clearTokens();
         window.dispatchEvent(new CustomEvent('auth:expired'));
       }
@@ -64,8 +73,35 @@ export async function authFetch(url, options = {}) {
     }
   }
 
+  if (res.status === 403 && headers.has('X-Loja-Id')) {
+    window.dispatchEvent(new CustomEvent('loja:acesso-alterado'));
+  }
   return res;
 }
+
+async function apiJson(path, method = 'GET', body, signal) {
+  const options = { method, signal };
+  if (body !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(body);
+  }
+  const res = await authFetch(`${API_BASE}${path}`, options);
+  const data = await res.json();
+  if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Verifique os campos e tente novamente.');
+  return data;
+}
+
+export const listarLojas = (signal) => apiJson('/lojas', 'GET', undefined, signal);
+export const listarEquipe = () => apiJson('/lojas/equipe');
+export const criarConvite = (dados) => apiJson('/lojas/convites', 'POST', dados);
+export const cancelarConvite = (id) => apiJson(`/lojas/convites/${id}`, 'DELETE');
+export const responderConvite = (id, dados) => apiJson(`/lojas/convites/${id}/resposta`, 'PUT', dados);
+export const alterarPerfilMembro = (id, perfil) => apiJson(`/lojas/equipe/${id}`, 'PUT', { perfil });
+export const removerMembro = (id) => apiJson(`/lojas/equipe/${id}`, 'DELETE');
+
+export const registrarVenda = (dados) => apiJson('/vendas', 'POST', dados);
+export const listarVendas = (cursor) => apiJson(`/vendas${cursor ? `?antes_de=${cursor}` : ''}`);
+export const cancelarVenda = (id, motivo) => apiJson(`/vendas/${id}/cancelamento`, 'POST', { motivo });
 
 // ==========================================
 // AUTENTICAÇÃO & USUÁRIO
@@ -155,7 +191,47 @@ export async function changeUserPassword(passwordData) {
 // ==========================================
 // IMPORTAÇÃO NF-E & PRECIFICAÇÃO
 // ==========================================
+async function uploadXmlParts(files, selectedTaxes) {
+  const chunkSize = 3 * 1024 * 1024;
+  const batch = crypto.randomUUID();
+  const endpoint = `${API_BASE}/nfe/upload-parts/${batch}`;
+  const arquivos = [];
+
+  for (const [index, file] of Array.from(files).entries()) {
+    if (file.size > 10 * 1024 * 1024) {
+      throw new Error(`O arquivo ${file.name} excede o limite de 10 MB.`);
+    }
+    const partes = Math.ceil(file.size / chunkSize);
+    for (let part = 0; part < partes; part++) {
+      const res = await authFetch(`${endpoint}/${index}/${part}`, {
+        method: 'PUT',
+        body: file.slice(part * chunkSize, (part + 1) * chunkSize),
+      });
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.detail || 'Erro ao enviar uma parte do arquivo XML');
+      }
+    }
+    arquivos.push({ nome: file.name, partes });
+  }
+
+  const res = await authFetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ arquivos, impostos_selecionados: selectedTaxes }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Erro ao processar arquivos XML');
+  return data;
+}
+
 export async function uploadXmlFiles(files, userId, selectedTaxes) {
+  const onVercel = import.meta.env.VITE_VERCEL_DEPLOYMENT === "1";
+  const totalSize = Array.from(files).reduce((size, file) => size + file.size, 0);
+  if (onVercel && totalSize > 4 * 1024 * 1024) {
+    return uploadXmlParts(files, selectedTaxes);
+  }
+
   const formData = new FormData();
   for (const file of files) {
     formData.append('files', file);
@@ -166,16 +242,21 @@ export async function uploadXmlFiles(files, userId, selectedTaxes) {
     method: 'POST',
     body: formData,
   });
+  if (onVercel && res.status === 413
+      && !res.headers.get("content-type")?.includes("application/json")) {
+    return uploadXmlParts(files, selectedTaxes);
+  }
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || 'Erro ao processar arquivos XML');
   return data;
 }
 
-export async function calculateMetrics(calculationData) {
+export async function calculateMetrics(calculationData, signal) {
   const res = await authFetch(`${API_BASE}/nfe/calculate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(calculationData),
+    signal,
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || 'Erro ao calcular métricas');
@@ -187,6 +268,26 @@ export async function getInvoiceHistory(userId) {
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || 'Erro ao carregar histórico');
   return data.notas;
+}
+
+export async function getInvoiceDetails(accessKey, signal) {
+  const res = await authFetch(`${API_BASE}/nfe/history/${encodeURIComponent(accessKey)}`, { signal });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || 'Erro ao abrir a nota fiscal.');
+  return data;
+}
+
+export async function saveInvoicePricing(accessKey, pricing) {
+  const res = await authFetch(`${API_BASE}/nfe/history/${encodeURIComponent(accessKey)}/pricing`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(pricing),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === 'string' ? data.detail : 'Confira os valores de precificação e tente novamente.');
+  }
+  return data;
 }
 
 export async function downloadCalculatedCsv(produtos) {
@@ -210,12 +311,12 @@ export async function downloadCalculatedCsv(produtos) {
 // ==========================================
 // SERVIÇOS DE GESTÃO DE ESTOQUE
 // ==========================================
-export async function getEstoque(userId, statusFiltro = 'todos', busca = '') {
+export async function getEstoque(statusFiltro = 'todos', busca = '', signal) {
   let url = `${API_BASE}/estoque?`;
   if (statusFiltro && statusFiltro !== 'todos') url += `status_filtro=${encodeURIComponent(statusFiltro)}&`;
   if (busca) url += `busca=${encodeURIComponent(busca)}&`;
 
-  const res = await authFetch(url);
+  const res = await authFetch(url, { signal });
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || 'Erro ao carregar catálogo de estoque');
   return data;
@@ -232,7 +333,7 @@ export async function saveEstoqueItem(itemData) {
   return data;
 }
 
-export async function deleteEstoqueItem(produtoId, userId, userName) {
+export async function deleteEstoqueItem(produtoId) {
   const url = `${API_BASE}/estoque/${produtoId}`;
   const res = await authFetch(url, { method: 'DELETE' });
   const data = await res.json();
@@ -262,7 +363,7 @@ export async function incorporarNfeAoEstoque(payload) {
   return data;
 }
 
-export async function getMovimentacoesEstoque(userId, produtoId = null, limit = 50) {
+export async function getMovimentacoesEstoque(produtoId = null, limit = 50) {
   let url = `${API_BASE}/estoque/movimentacoes?limit=${limit}&`;
   if (produtoId) url += `produto_id=${produtoId}&`;
 
@@ -299,35 +400,16 @@ export async function downloadReposicaoCsv(userId) {
 // ==========================================
 // SERVIÇOS DE TRILHA DE AUDITORIA
 // ==========================================
-export async function getAuditoriaLogs(userId, acao = 'TODAS', termo = '', limit = 100, offset = 0) {
-  let url = `${API_BASE}/auditoria?limit=${limit}&offset=${offset}&`;
-  if (acao && acao !== 'TODAS') url += `acao=${encodeURIComponent(acao)}&`;
-  if (termo) url += `termo=${encodeURIComponent(termo)}&`;
-
-  const res = await authFetch(url);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.detail || 'Erro ao carregar logs de auditoria');
-  return data;
+function parametrosAuditoria(filtros) {
+  return new URLSearchParams(Object.entries(filtros).filter(([, valor]) => valor !== ''));
 }
 
-export async function logAuditoriaFrontend(eventData) {
-  try {
-    await authFetch(`${API_BASE}/auditoria/log`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(eventData),
-    });
-  } catch (e) {
-    console.warn('Falha ao registrar log de auditoria frontend:', e);
-  }
-}
+export const getAuditoriaLogs = (filtros, signal) =>
+  apiJson(`/auditoria?${parametrosAuditoria(filtros)}`, 'GET', undefined, signal);
+export const getAuditoriaFiltros = (signal) => apiJson('/auditoria/filtros', 'GET', undefined, signal);
 
-export async function downloadAuditoriaCsv(userId, acao = 'TODAS', termo = '') {
-  let url = `${API_BASE}/auditoria/export-csv?`;
-  if (acao && acao !== 'TODAS') url += `acao=${encodeURIComponent(acao)}&`;
-  if (termo) url += `termo=${encodeURIComponent(termo)}&`;
-
-  const res = await authFetch(url);
+export async function downloadAuditoriaCsv(filtros) {
+  const res = await authFetch(`${API_BASE}/auditoria/export-csv?${parametrosAuditoria(filtros)}`);
   if (!res.ok) throw new Error('Erro ao exportar trilha de auditoria');
   const blob = await res.blob();
   const downloadUrl = window.URL.createObjectURL(blob);
@@ -339,3 +421,4 @@ export async function downloadAuditoriaCsv(userId, acao = 'TODAS', termo = '') {
   a.remove();
   window.URL.revokeObjectURL(downloadUrl);
 }
+
